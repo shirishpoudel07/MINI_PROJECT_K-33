@@ -110,19 +110,20 @@ export default function VideoAssignment({
 
   const rawActiveVideos = patient?.activeVideos;
   const activeVideos = useMemo(() => {
-    return normalizeAssignedExercises(rawActiveVideos, availableVideos);
+    return normalizeAssignedExercises(rawActiveVideos, []);
   }, [rawActiveVideos]);
 
-  // Determine current active video index and object
+  // Determine current active video index and object (allow library preview without altering prescribed list)
+  const previewVideo = selectedActiveId ? availableVideos.find(v => v.id === selectedActiveId) : null;
   const activeVideoId = (selectedActiveId && activeVideos.some(v => v.id === selectedActiveId))
     ? selectedActiveId
-    : activeVideos[0]?.id || availableVideos[0].id;
+    : activeVideos[0]?.id || previewVideo?.id || null;
 
   const currentIndex = activeVideos.findIndex(v => v.id === activeVideoId);
   const safeIndex = currentIndex >= 0 ? currentIndex : 0;
-  const currentVideo = activeVideos[safeIndex] || availableVideos[0];
-  const hasPrev = safeIndex > 0;
-  const hasNext = safeIndex < activeVideos.length - 1;
+  const currentVideo = (currentIndex >= 0 ? activeVideos[currentIndex] : null) || previewVideo || null;
+  const hasPrev = currentIndex > 0;
+  const hasNext = currentIndex >= 0 && currentIndex < activeVideos.length - 1;
 
   // Notification toast helper
   const showToast = (msg) => {
@@ -224,8 +225,11 @@ export default function VideoAssignment({
 
   // Explicitly dispatch care plan notification with first video thumbnail to patient
   const handleNotifyPatientPlan = () => {
-    const firstVideo = activeVideos[0] || availableVideos[0];
-    if (!firstVideo || !patient?.id) return;
+    const firstVideo = activeVideos[0];
+    if (!firstVideo || !patient?.id) {
+      showToast(`No exercises prescribed yet for ${patient?.name || 'this patient'}. Search YouTube or prescribe from the library first.`);
+      return;
+    }
     onAssignVideo(patient.id, {
       ...firstVideo,
       title: firstVideo.title,
@@ -270,34 +274,46 @@ export default function VideoAssignment({
       return;
     }
 
-    const API_KEY = import.meta.env.VITE_YOUTUBE_API_KEY;
-    if (!API_KEY) {
-      setYtError(
-        'YouTube Data API v3 key is missing. Add VITE_YOUTUBE_API_KEY=your_api_key to .env and restart the dev server, or prescribe from the curated Clinical Video Library below.'
-      );
-      setYtResults([]);
-      setYtHasSearched(true);
-      return;
-    }
+    const API_KEY = (import.meta.env.VITE_YOUTUBE_API_KEY || '').trim();
 
     setYtLoading(true);
     setYtError('');
     setYtHasSearched(true);
 
     try {
-      const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&safeSearch=strict&maxResults=6&q=${encodeURIComponent(trimmed + ' physical therapy rehabilitation exercise')}&key=${encodeURIComponent(API_KEY)}`;
-      const response = await fetch(url);
-      const data = await response.json();
+      let data = null;
 
-      if (!response.ok) {
-        const reason = data?.error?.errors?.[0]?.reason || '';
-        const rawMsg = data?.error?.message || '';
-        if (response.status === 403 || reason.includes('quota') || reason.includes('Limit')) {
+      if (API_KEY) {
+        const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&safeSearch=strict&maxResults=6&q=${encodeURIComponent(trimmed + ' physical therapy rehabilitation exercise')}&key=${encodeURIComponent(API_KEY)}`;
+        const response = await fetch(url);
+        data = await response.json();
+
+        if (!response.ok) {
+          const reason = data?.error?.errors?.[0]?.reason || '';
+          const rawMsg = data?.error?.message || '';
+          if (response.status === 403 || reason.includes('quota') || reason.includes('Limit')) {
+            throw new Error(
+              'YouTube Data API quota exceeded or key restricted. Please try again later or prescribe from the curated Clinical Video Library below.'
+            );
+          }
+          throw new Error(rawMsg || `YouTube search failed (HTTP ${response.status}).`);
+        }
+      } else {
+        // Fallback to backend proxy (/api/videos/youtube/search) in case Vite hasn't restarted after .env edit
+        const proxyRes = await fetch(`/api/videos/youtube/search?q=${encodeURIComponent(trimmed)}`);
+        const contentType = proxyRes.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
           throw new Error(
-            'YouTube Data API quota exceeded or key restricted. Please try again later or prescribe from the curated Clinical Video Library below.'
+            'YouTube Data API v3 key not loaded by Vite yet. Restart the frontend dev server (npm run dev) so Vite picks up VITE_YOUTUBE_API_KEY from root .env, or start the backend server.'
           );
         }
-        throw new Error(rawMsg || `YouTube search failed (HTTP ${response.status}).`);
+        data = await proxyRes.json();
+        if (!proxyRes.ok) {
+          throw new Error(
+            data?.error ||
+              'YouTube Data API v3 key not loaded yet. Restart the frontend dev server (npm run dev) so Vite picks up VITE_YOUTUBE_API_KEY from .env.'
+          );
+        }
       }
 
       const items = (data?.items || [])
@@ -462,6 +478,21 @@ export default function VideoAssignment({
         {/* ============================================================ */}
         {/* HERO CLINICAL THEATER & DOSAGE CENTER (ADAPTIVE CARD ROW)    */}
         {/* ============================================================ */}
+        {!currentVideo ? (
+          <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center shadow-xs space-y-3">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center">
+              <Sparkles size={22} />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                0 Exercises Prescribed for {patient?.name}
+              </h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
+                This patient currently has an empty rehabilitation plan. Use the <strong>Search &amp; Prescribe Tele-Rehab Exercise</strong> bar or the <strong>Clinical Video Library</strong> below to assign exercises specifically to {patient?.name}.
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className={`grid grid-cols-1 ${isExpanded ? 'xl:grid-cols-12' : 'grid-cols-1'} gap-5`}>
           
           {/* Hero Video Player (Spacious Theater) */}
@@ -471,7 +502,7 @@ export default function VideoAssignment({
             <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-white text-xs">
               <div className="flex items-center space-x-2 min-w-0">
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white uppercase tracking-wider shrink-0">
-                  Step {safeIndex + 1} of {activeVideos.length}
+                  {currentIndex >= 0 ? `Step ${safeIndex + 1} of ${activeVideos.length}` : 'Catalog Preview'}
                 </span>
                 <span className="font-extrabold text-sm truncate text-white">
                   {currentVideo?.title}
@@ -690,6 +721,7 @@ export default function VideoAssignment({
           </div>
 
         </div>
+        )}
 
         {/* ============================================================ */}
         {/* SEARCH & PRESCRIBE TELE-REHAB EXERCISE (YOUTUBE DATA API v3) */}

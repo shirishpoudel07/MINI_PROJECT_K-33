@@ -23,14 +23,15 @@ import {
   Paperclip,
   Stethoscope,
   Bell,
-  Film
+  Film,
+  MessageSquare
 } from 'lucide-react';
 import { getSocket, completeExercise, sendMessage } from '../api/client';
 import { sounds } from '../utils/soundEffects';
 import { getAssignedDoctorForPatient } from '../utils/doctorHelpers';
 import AiMotionCoachModal from './AiMotionCoachModal';
 import PatientRegistrationModal from './PatientRegistrationModal';
-import { patientExercises, resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
+import { patientExercises, resolveYouTubeEmbedUrl, normalizeAssignedExercises, getStoredPatientExercises } from '../data/mockData';
 import MedicalReportModal from './MedicalReportModal';
 
 export default function PatientPortal({ 
@@ -51,6 +52,16 @@ export default function PatientPortal({
     consistencyStreak: 14,
     activeVideos: [...patientExercises],
     messages: []
+  };
+
+  const chatPanelRef = useRef(null);
+  const chatInputRef = useRef(null);
+
+  const handleOpenDoctorChat = () => {
+    chatPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setTimeout(() => {
+      chatInputRef.current?.focus();
+    }, 250);
   };
 
   const [internalRegisterModalOpen, setInternalRegisterModalOpen] = useState(false);
@@ -311,13 +322,13 @@ export default function PatientPortal({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [allMessages.length, isDoctorTyping]);
 
-  // Today's Plan Progress Calculations
-  const rawVideos = (currentPatient?.activeVideos && currentPatient.activeVideos.length > 0)
+  // Strictly read prescribed exercises ONLY for the currently logged-in patientId
+  const rawVideos = Array.isArray(currentPatient?.activeVideos)
     ? currentPatient.activeVideos
-    : patientExercises;
+    : getStoredPatientExercises(currentPatient?.id, []);
 
   const exercises = React.useMemo(() => {
-    return normalizeAssignedExercises(rawVideos, patientExercises);
+    return normalizeAssignedExercises(rawVideos, []);
   }, [rawVideos]);
   const totalExercises = exercises.length;
   const completedCount = completedExerciseIds.size;
@@ -883,12 +894,28 @@ export default function PatientPortal({
             {/* SYSTEMATIC ACTIVE EXERCISE CLINICAL STAGE                     */}
             {/* ============================================================== */}
             {exercises.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400">
-                <FileText size={48} className="mx-auto mb-3 opacity-30 text-gray-400" />
-                <h3 className="text-base font-bold text-gray-700">No Prescribed Exercises Today</h3>
-                <p className="text-xs sm:text-sm text-gray-500 mt-1 max-w-md mx-auto">
-                  Your physical therapist has not assigned any active routines for today. Check your chat with Dr. Vance or await your next clinical assessment.
-                </p>
+              <div className="bg-white/90 backdrop-blur-xl rounded-2xl border border-sky-200/80 shadow-sm p-10 sm:p-12 text-center space-y-4">
+                <div className="w-16 h-16 rounded-2xl bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center mx-auto shadow-2xs">
+                  <Stethoscope size={30} />
+                </div>
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900">
+                    No Exercises Prescribed Yet
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                    Your doctor is reviewing your profile. Once your rehabilitation plan is prescribed, your guided exercises will appear here.
+                  </p>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleOpenDoctorChat}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-sky-600/20 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <MessageSquare size={16} />
+                    <span>Open Doctor Chat</span>
+                  </button>
+                </div>
               </div>
             ) : activeExercise ? (
               <div className="bg-white rounded-2xl shadow-sm border border-blue-200/90 overflow-hidden">
@@ -1098,6 +1125,7 @@ export default function PatientPortal({
             {/* ============================================================== */}
             {/* SYSTEMATIC SEQUENTIAL EXERCISE PROTOCOL LIST                   */}
             {/* ============================================================== */}
+            {exercises.length > 0 && (
             <div className="bg-white/80 backdrop-blur-xl rounded-2xl shadow-sm border border-sky-900/10 p-6 sm:p-7 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-sky-900/10 pb-4">
                 <div>
@@ -1268,6 +1296,7 @@ export default function PatientPortal({
                 })}
               </div>
             </div>
+            )}
 
             {/* ============================================================== */}
             {/* THE PAIN LOG SLIDER & ACCESSIBLE TOUCH BUTTONS MODULE          */}
@@ -1390,7 +1419,7 @@ export default function PatientPortal({
           {/* ============================================================== */}
           {/* RIGHT 1 COLUMN: Real-Time Messaging App Experience (Live Chat) */}
           {/* ============================================================== */}
-          <div className="lg:col-span-1">
+          <div ref={chatPanelRef} className="lg:col-span-1">
             <div className="bg-white/80 backdrop-blur-xl rounded-3xl shadow-xl shadow-sky-950/5 border border-sky-900/10 flex flex-col h-[760px] overflow-hidden sticky top-6">
               
               {/* Modern App Chat Header */}
@@ -1636,6 +1665,7 @@ export default function PatientPortal({
                   <Paperclip size={18} />
                 </button>
                 <input
+                  ref={chatInputRef}
                   type="text"
                   value={chatInput}
                   onChange={handleChatInputChange}

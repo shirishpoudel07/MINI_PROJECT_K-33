@@ -105,10 +105,12 @@ export default function AuthLandingPage({
     setIsPatSubmitting(true);
     const patientId = `p${Date.now()}`;
 
+    const matchedDoctor = verifiedDoctors.find(d => d.name === patDoctor);
+
     const welcomeDoctorMsg = {
       id: `m_welcome_${Date.now()}`,
       sender: 'doctor',
-      sender_id: 'doctor',
+      sender_id: matchedDoctor?.id || 'doctor',
       receiver_id: patientId,
       text: `Hello ${patName.trim()}, welcome to VirtuHeal Rehabilitation. I am ${patDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${patCondition.trim()}. Let's work together toward a full recovery! How is your current pain and mobility feeling today?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -118,40 +120,31 @@ export default function AuthLandingPage({
       id: `m_report_${Date.now() + 1}`,
       sender: 'patient',
       sender_id: patientId,
-      receiver_id: 'doctor',
+      receiver_id: matchedDoctor?.id || 'doctor',
       text: `📄 Uploaded Medical Report: ${patUploadedFile?.name || 'Hospital_Intake_Report.pdf'}\nClinical Notes: ${patNotes.trim() || patCondition.trim()}\nInitial Pain Level: ${patPain}/10`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
-
-    // Pre-assign verified 5 upper-body tele-rehab routines
-    const initialVideos = [
-      { id: `v1_${Date.now()}`, videoId: 'ex-cv-001', youtubeId: 'F_e3U4-Hbr8', title: 'Seated Active Shoulder Abduction', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8', sets: 2, reps: 10, notes: 'Perform controlled repetitions within comfort range.' },
-      { id: `v2_${Date.now()}`, videoId: 'ex-cv-002', youtubeId: 'Hs6FQNoI2TM', title: 'Seated Elbow Flexion', duration: '1:45', thumbnail: 'https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/Hs6FQNoI2TM', sets: 3, reps: 12, notes: 'Shoulder-Elbow-Wrist angle (flexion <= 85°, extension >= 125°).' },
-      { id: `v3_${Date.now()}`, videoId: 'ex-cv-003', youtubeId: 'QBm72rJ9pnA', title: 'Seated Overhead Reach', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/QBm72rJ9pnA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/QBm72rJ9pnA', sets: 3, reps: 10, notes: 'Overhead wrist elevation above shoulder level.' },
-      { id: `v4_${Date.now()}`, videoId: 'ex-cv-005', youtubeId: 'hJffqKmfnfA', title: 'Seated Scapular Retraction', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/hJffqKmfnfA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/hJffqKmfnfA', sets: 3, reps: 10, notes: 'Upper-body posture & shoulder alignment hold.' },
-      { id: `v5_${Date.now()}`, videoId: 'ex-cv-004', youtubeId: 'kuJjYd-rdww', title: 'Shoulder Wall Crawls', duration: '2:10', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', sets: 3, reps: 8, notes: 'Controlled upward shoulder/wrist elevation.' },
-      { id: `v6_${Date.now()}`, videoId: 'vid_8', youtubeId: 'MD-ddObx9QA', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', sets: 3, reps: 10, notes: 'Keep elbow pinned at 90 degrees against ribs, rotate forearm outward smoothly.' }
-    ];
 
     const payload = {
       id: patientId,
       name: patName.trim(),
       condition: patCondition.trim(),
       assignedDoctor: patDoctor,
+      assignedDoctorId: matchedDoctor?.id || null,
       adherenceScore: 100,
       consistencyStreak: 1,
       progressData: [
-        { day: 'Mon', date: 'Nov 5', score: 75, rom: 65, completedExercises: 2 },
-        { day: 'Tue', date: 'Nov 6', score: 80, rom: 70, completedExercises: 2 },
-        { day: 'Wed', date: 'Nov 7', score: 85, rom: 76, completedExercises: 3 },
-        { day: 'Thu', date: 'Nov 8', score: 90, rom: 82, completedExercises: 3 },
-        { day: 'Fri', date: 'Nov 9', score: 95, rom: 88, completedExercises: 3 },
-        { day: 'Sat', date: 'Nov 10', score: 100, rom: 92, completedExercises: 4 },
-        { day: 'Sun', date: 'Nov 11 (Today)', score: 100, rom: 96, completedExercises: 4 }
+        { day: 'Mon', date: 'Nov 5', score: 75, rom: 65, completedExercises: 0 },
+        { day: 'Tue', date: 'Nov 6', score: 80, rom: 70, completedExercises: 0 },
+        { day: 'Wed', date: 'Nov 7', score: 85, rom: 76, completedExercises: 0 },
+        { day: 'Thu', date: 'Nov 8', score: 90, rom: 82, completedExercises: 0 },
+        { day: 'Fri', date: 'Nov 9', score: 95, rom: 88, completedExercises: 0 },
+        { day: 'Sat', date: 'Nov 10', score: 100, rom: 92, completedExercises: 0 },
+        { day: 'Sun', date: 'Nov 11 (Today)', score: 100, rom: 96, completedExercises: 0 }
       ],
       recoveryTimeline: [
         { phase: 'Phase 1: Initial Medical Intake & Clinical Evaluation', date: 'Nov 05', status: 'Completed', detail: 'Hospital report reviewed, baseline pain measured, safe range established.' },
-        { phase: 'Phase 2: Active Home Exercise Rehabilitation', date: 'Nov 08', status: 'In Progress', detail: 'Consistent daily execution of prescribed routines under attending clinician.' },
+        { phase: 'Phase 2: Active Home Exercise Rehabilitation', date: 'Nov 08', status: 'In Progress', detail: 'Awaiting personalized rehabilitation exercise plan from attending clinician.' },
         { phase: 'Phase 3: Functional Range of Motion & Load', date: 'Nov 18', status: 'Upcoming', detail: 'Progressive load strengthening and joint stability progression.' }
       ],
       medicalReport: {
@@ -160,7 +153,7 @@ export default function AuthLandingPage({
         notes: patNotes.trim()
       },
       messages: [welcomeDoctorMsg, patientReportMsg],
-      activeVideos: initialVideos
+      activeVideos: []
     };
 
     try {

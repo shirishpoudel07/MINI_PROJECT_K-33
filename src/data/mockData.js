@@ -157,10 +157,47 @@ export const DEPRECATED_EXERCISE_IDS = new Set([
 ]);
 
 /**
- * Normalize a patient's assigned exercises list while preserving custom YouTube-prescribed exercises.
+ * Read strictly per-patient prescribed exercises from localStorage (`exercises_<patientId>`).
+ * Returns [] for any new/unknown patient unless explicit fallback is supplied (e.g., Shirish demo).
  */
-export function normalizeAssignedExercises(rawList, fallbackList = patientExercises) {
-  const list = Array.isArray(rawList) && rawList.length > 0 ? rawList : fallbackList;
+export function getStoredPatientExercises(patientId, fallback = []) {
+  if (!patientId || typeof window === 'undefined') {
+    return Array.isArray(fallback) ? fallback : [];
+  }
+  try {
+    const raw = window.localStorage.getItem(`exercises_${patientId}`);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return Array.isArray(fallback) ? fallback : [];
+}
+
+/**
+ * Persist a patient's prescribed exercise list strictly scoped under `exercises_<patientId>`.
+ */
+export function saveStoredPatientExercises(patientId, exercises) {
+  if (!patientId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `exercises_${patientId}`,
+      JSON.stringify(Array.isArray(exercises) ? exercises : [])
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Normalize a patient's assigned exercises list while preserving custom YouTube-prescribed exercises.
+ * Strictly returns [] when the patient has no prescribed exercises (no global fallback).
+ */
+export function normalizeAssignedExercises(rawList, fallbackList = []) {
+  const list = Array.isArray(rawList) ? rawList : fallbackList;
+  if (!Array.isArray(list) || list.length === 0) return [];
   const mapped = list
     .map((v) => {
       if (!v) return null;
@@ -182,7 +219,7 @@ export function normalizeAssignedExercises(rawList, fallbackList = patientExerci
         if (match) youtubeId = match[1];
       }
 
-      if (cvDef) {
+      if (cvDef && !v.isCustomYoutube) {
         return {
           ...v,
           ...cvDef,
@@ -210,7 +247,7 @@ export function normalizeAssignedExercises(rawList, fallbackList = patientExerci
     })
     .filter(Boolean);
 
-  return mapped.length > 0 ? mapped : fallbackList;
+  return mapped;
 }
 
 export function resolveYouTubeEmbedUrl(video) {

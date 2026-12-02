@@ -14,7 +14,7 @@ import {
   ExternalLink,
   Sparkles
 } from 'lucide-react';
-import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
+import { resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
 
 export default function PlanOfVideosModal({ 
   isOpen, 
@@ -37,10 +37,10 @@ export default function PlanOfVideosModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Derive all active videos safely (preserving custom YouTube prescriptions)
+  // Derive all active videos strictly for this patient (no global fallback)
   const rawPlanVideos = patient?.activeVideos;
   const allPlanVideos = useMemo(() => {
-    return normalizeAssignedExercises(rawPlanVideos, availableVideos);
+    return normalizeAssignedExercises(rawPlanVideos, []);
   }, [rawPlanVideos]);
 
   // Derived active playing video (avoids setState in effect)

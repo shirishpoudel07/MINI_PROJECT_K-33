@@ -1,4 +1,71 @@
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 import prisma from '../prisma.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+/**
+ * Resolve the YouTube Data API v3 key dynamically from process.env, backend/.env, or root .env
+ * so adding/updating the key works without needing stale Vite caches.
+ */
+function resolveYouTubeApiKey() {
+  let key = (process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY || '').trim();
+  if (!key) {
+    const candidates = [
+      path.resolve(__dirname, '../../.env'),
+      path.resolve(__dirname, '../../../.env'),
+    ];
+    for (const envPath of candidates) {
+      dotenv.config({ path: envPath, override: true });
+    }
+    key = (process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY || '').trim();
+  }
+  return key;
+}
+
+export const searchYouTubeVideos = async (req, res) => {
+  try {
+    const query = String(req.query.q || '').trim();
+    if (!query) {
+      return res.status(400).json({ error: 'Search query is required.' });
+    }
+
+    const apiKey = resolveYouTubeApiKey();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'YouTube Data API v3 key is not configured in .env or backend/.env.',
+      });
+    }
+
+    const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&safeSearch=strict&maxResults=6&q=${encodeURIComponent(
+      `${query} physical therapy rehabilitation exercise`
+    )}&key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(url);
+    const data = await response.json();
+
+    if (!response.ok) {
+      const reason = data?.error?.errors?.[0]?.reason || '';
+      const rawMsg = data?.error?.message || '';
+      if (response.status === 403 || reason.includes('quota') || reason.includes('Limit')) {
+        return res.status(403).json({
+          error:
+            'YouTube Data API quota exceeded or key restricted. Please try again later or prescribe from the curated Clinical Video Library below.',
+        });
+      }
+      return res.status(response.status).json({
+        error: rawMsg || `YouTube search failed (HTTP ${response.status}).`,
+      });
+    }
+
+    return res.json({ items: data?.items || [] });
+  } catch (error) {
+    console.error('Error proxying YouTube search:', error);
+    return res.status(500).json({ error: 'Failed to search YouTube rehabilitation videos.' });
+  }
+};
 
 export const getVideos = async (req, res) => {
   try {

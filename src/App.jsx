@@ -2,7 +2,13 @@ import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import PatientWorkspace from './components/PatientWorkspace';
 import PatientPortal from './components/PatientPortal';
-import { initialPatients, patientExercises, DEPRECATED_EXERCISE_IDS } from './data/mockData';
+import {
+  initialPatients,
+  patientExercises,
+  DEPRECATED_EXERCISE_IDS,
+  getStoredPatientExercises,
+  saveStoredPatientExercises,
+} from './data/mockData';
 import { fetchPatients, sendMessage, assignVideo, getSocket } from './api/client';
 import { isPatientAssignedToDoctor } from './utils/doctorHelpers';
 
@@ -34,11 +40,14 @@ function App() {
                 name: 'Shirish Poudel',
                 condition: initialPatients[0].condition,
                 activeVideos: (() => {
-                  const existingList = (Array.isArray(existingShirish?.activeVideos) ? existingShirish.activeVideos : [])
+                  const storedShirish = getStoredPatientExercises('p1', null);
+                  const existingList = (Array.isArray(storedShirish) && storedShirish.length > 0
+                    ? storedShirish
+                    : (Array.isArray(existingShirish?.activeVideos) ? existingShirish.activeVideos : []))
                     .filter(v => v && !DEPRECATED_EXERCISE_IDS.has(v.id) && !DEPRECATED_EXERCISE_IDS.has(v.videoId));
                   const updatedExisting = existingList.map(v => {
                     const fresh = patientExercises.find(e => e.id === v.id || e.id === v.videoId || e.title === v.title);
-                    return fresh ? { ...v, ...fresh, id: v.id || fresh.id, sets: Number(v.sets) || fresh.sets, reps: Number(v.reps) || fresh.reps } : v;
+                    return fresh && !v.isCustomYoutube ? { ...v, ...fresh, id: v.id || fresh.id, sets: Number(v.sets) || fresh.sets, reps: Number(v.reps) || fresh.reps } : v;
                   });
                   const existingTitles = new Set(updatedExisting.map(v => v.title));
                   const additions = patientExercises.filter(e => !existingTitles.has(e.title));
@@ -50,10 +59,20 @@ function App() {
               } 
             : initialPatients[0];
           
-          const userAddedPatients = nonOldDemo.filter(p => p.name !== 'Shirish Poudel' && p.id !== 'p1');
+          const userAddedPatients = nonOldDemo
+            .filter(p => p.name !== 'Shirish Poudel' && p.id !== 'p1')
+            .map(p => ({
+              ...p,
+              // Strictly isolate per-patient exercises keyed by exercises_<patientId>; zero global fallback!
+              activeVideos: getStoredPatientExercises(
+                p.id,
+                Array.isArray(p.activeVideos) ? p.activeVideos : []
+              ),
+            }));
           const merged = [finalShirish, ...userAddedPatients];
           try {
             localStorage.setItem('virtuheal_patients', JSON.stringify(merged));
+            merged.forEach(pt => saveStoredPatientExercises(pt.id, pt.activeVideos || []));
           } catch { }
           return merged;
         }
@@ -183,10 +202,13 @@ function App() {
     } catch { }
   }, [currentView]);
 
-  // Always save patients and chat history to localStorage for instant reload
+  // Always save patients, per-patient exercises (`exercises_<patientId>`), and chat history
   useEffect(() => {
     try {
       localStorage.setItem('virtuheal_patients', JSON.stringify(patients));
+      patients.forEach((p) => {
+        if (p?.id) saveStoredPatientExercises(p.id, p.activeVideos || []);
+      });
     } catch { }
   }, [patients]);
 
@@ -211,11 +233,6 @@ function App() {
             if (validData.length === 0) return prev;
             return validData.map(serverPat => {
               const localPat = prev.find(p => p.id === serverPat.id || (p.name === serverPat.name && p.name === 'Shirish Poudel'));
-              if (!localPat) return serverPat;
-
-              const serverMsgIds = new Set((serverPat.messages || []).map(m => m.id));
-              const localExtraMsgs = (localPat.messages || []).filter(m => !serverMsgIds.has(m.id));
-
               const normalizedServerVideos = (serverPat.activeVideos || []).map(v => {
                 let youtubeId = v.youtubeId;
                 if (!youtubeId && v.videoUrl) {
@@ -225,14 +242,27 @@ function App() {
                 return youtubeId ? { ...v, youtubeId } : v;
               });
 
+              if (!localPat) {
+                return {
+                  ...serverPat,
+                  activeVideos: Array.isArray(serverPat.activeVideos) ? normalizedServerVideos : [],
+                };
+              }
+
+              const serverMsgIds = new Set((serverPat.messages || []).map(m => m.id));
+              const localExtraMsgs = (localPat.messages || []).filter(m => !serverMsgIds.has(m.id));
+              const isShirishDemo = serverPat.id === 'p1' || serverPat.name === 'Shirish Poudel';
+
               return {
                 ...serverPat,
                 condition: serverPat.condition || localPat.condition,
-                activeVideos: normalizedServerVideos.length > 0 && normalizedServerVideos.some(v => v.youtubeId)
-                  ? normalizedServerVideos
-                  : localPat.activeVideos,
+                // Keep Shirish demo working with his videos; for all other patients preserve strict per-patient list (including [])
+                activeVideos: isShirishDemo
+                  ? (normalizedServerVideos.length > 0 ? normalizedServerVideos : localPat.activeVideos)
+                  : (Array.isArray(serverPat.activeVideos) ? normalizedServerVideos : (localPat.activeVideos || [])),
                 messages: [...(serverPat.messages || []), ...localExtraMsgs],
                 assignedDoctor: serverPat.assignedDoctor || localPat.assignedDoctor,
+                assignedDoctorId: serverPat.assignedDoctorId || localPat.assignedDoctorId,
                 medicalReport: serverPat.medicalReport || localPat.medicalReport
               };
             });
@@ -372,12 +402,28 @@ function App() {
         : (patients[0] || initialPatients[0]));
 
   const handleAddPatient = (newPatient) => {
+    const isolatedVideos = Array.isArray(newPatient.activeVideos) ? newPatient.activeVideos : [];
+    const matchedDoc = verifiedDoctors.find((d) =>
+      d.id === newPatient.assignedDoctorId ||
+      (newPatient.assignedDoctor && (
+        d.name.toLowerCase().includes(newPatient.assignedDoctor.toLowerCase()) ||
+        newPatient.assignedDoctor.toLowerCase().includes(d.name.toLowerCase())
+      ))
+    );
+    const cleanPatient = {
+      ...newPatient,
+      assignedDoctorId: newPatient.assignedDoctorId || matchedDoc?.id || null,
+      activeVideos: isolatedVideos,
+    };
+
+    saveStoredPatientExercises(cleanPatient.id, isolatedVideos);
+
     setPatients(prev => {
-      const exists = prev.some(p => p.id === newPatient.id);
+      const exists = prev.some(p => p.id === cleanPatient.id);
       if (exists) {
-        return prev.map(p => p.id === newPatient.id ? newPatient : p);
+        return prev.map(p => p.id === cleanPatient.id ? cleanPatient : p);
       }
-      return [newPatient, ...prev];
+      return [cleanPatient, ...prev];
     });
 
     // Check if new patient assigned doctor is in verifiedDoctors, if not add them
@@ -570,13 +616,15 @@ function App() {
       createdAt: new Date().toISOString()
     };
 
-    // Optimistic update & persistence
+    // Optimistic update & strict per-patient persistence (`exercises_<patientId>`)
     setPatients(prevPatients => {
       const updated = prevPatients.map(patient => {
         if (patient.id === patientId) {
+          const nextVideos = [optimisticActiveVideo, ...(patient.activeVideos || [])];
+          saveStoredPatientExercises(patientId, nextVideos);
           return {
             ...patient,
-            activeVideos: [optimisticActiveVideo, ...(patient.activeVideos || [])],
+            activeVideos: nextVideos,
             messages: [...(patient.messages || []), optimisticChatMessage],
             notifications: [planNotification, ...(patient.notifications || [])]
           };
