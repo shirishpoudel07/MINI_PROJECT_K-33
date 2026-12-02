@@ -859,17 +859,32 @@ export default function LandingPage({
                       />
                     </div>
 
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-700 block mb-1">Select Attending Physical Therapist</label>
-                      <select
-                        value={patDoctor}
-                        onChange={(e) => setPatDoctor(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                      >
-                        {verifiedDoctors.map(doc => (
-                          <option key={doc.id} value={doc.name}>{doc.name} — {doc.title}</option>
-                        ))}
-                      </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Select Your Doctor</label>
+                        <select
+                          value={patDoctor}
+                          onChange={(e) => setPatDoctor(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                        >
+                          {verifiedDoctors.map(doc => (
+                            <option key={doc.id} value={doc.name}>{doc.name} — {doc.title}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Set Login PIN *</label>
+                        <input
+                          type="password"
+                          maxLength={8}
+                          value={patRegPin}
+                          onChange={(e) => setPatRegPin(e.target.value)}
+                          placeholder="e.g., 1234 (min 4 chars)"
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono tracking-widest focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                          required
+                        />
+                      </div>
                     </div>
 
                     <div>
@@ -910,257 +925,7 @@ export default function LandingPage({
                   </form>
                 )}
 
-                </div>
-              )}
-
-              {/* ========================================================= */}
-              {/* PORTAL CARD 2: DOCTOR / CLINICIAN WORKSPACE (Strictly for Clinicians) */}
-              {/* ========================================================= */}
-              {activePortalRole === 'doctor' && (
-                <div className="relative rounded-3xl border transition-all duration-300 p-6 sm:p-8 flex flex-col shadow-2xl overflow-hidden bg-gradient-to-b from-white via-blue-50/30 to-white border-blue-600/80 ring-4 ring-blue-600/15 shadow-blue-950/10 animate-fade-in">
-                {/* Subtle Ambient Glow */}
-                <div className="absolute -top-16 -right-16 w-48 h-48 bg-blue-500/15 rounded-full blur-2xl pointer-events-none" />
-                
-                {/* Card Header */}
-                <div className="flex items-center justify-between pb-4 border-b border-sky-900/10 relative z-10">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600/20 to-indigo-600/10 text-blue-700 flex items-center justify-center border border-blue-600/30 shadow-2xs">
-                      <Stethoscope size={24} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-lg sm:text-xl font-bold text-slate-900">Doctor & Clinician Portal</h3>
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200 shadow-2xs">
-                          Physician Workspace
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-0.5">Are you an attending doctor or physical therapist?</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Sub-tabs: Doctor Sign In vs Register */}
-                <div className="grid grid-cols-2 gap-2 p-1 bg-sky-50/80 rounded-xl my-4 text-xs font-bold border border-sky-100">
-                  <button
-                    type="button"
-                    onClick={() => setDoctorTab('signin')}
-                    className={`py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      doctorTab === 'signin'
-                        ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-md'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Lock size={13} />
-                    <span>Clinician Sign In</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDoctorTab('register')}
-                    className={`py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      doctorTab === 'register'
-                        ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-md'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <ShieldCheck size={13} />
-                    <span>Register as Doctor</span>
-                  </button>
-                </div>
-
-                {/* TAB 2A: Doctor Sign In */}
-                {doctorTab === 'signin' && (
-                  <div className="space-y-4 pt-1">
-                    {/* Top Instant 1-Click Demo Doctor Button */}
-                    <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-2xs">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-sky-700 text-white font-black text-xs flex items-center justify-center shadow-xs">
-                          AV
-                        </div>
-                        <div>
-                          <div className="text-xs font-black text-slate-900">Instant Access: Dr. Alex Vance, PT, DPT, PhD</div>
-                          <div className="text-[11px] text-sky-800 font-medium">Attending Physical Therapist &bull; Orthopedics</div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDoctorLogin(verifiedDoctors[0])}
-                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-blue-700 to-blue-700 hover:brightness-105 text-white font-bold text-xs shadow-md shadow-sky-700/20 flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
-                      >
-                        <span>Launch Doctor Dashboard</span>
-                        <ArrowRight size={13} />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2 text-slate-400">
-                      <div className="h-px bg-slate-200 flex-1" />
-                      <span className="text-[10px] font-bold uppercase tracking-wider">or authenticate with PIN</span>
-                      <div className="h-px bg-slate-200 flex-1" />
-                    </div>
-
-                    <form onSubmit={handleDoctorSignInSubmit} className="space-y-4">
-                    {doctorError && (
-                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-                        {doctorError}
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                        Select Verified Doctor Profile:
-                      </label>
-                      <select
-                        value={selectedDoctorId}
-                        onChange={(e) => setSelectedDoctorId(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                      >
-                        {verifiedDoctors.map(doc => (
-                          <option key={doc.id} value={doc.id}>
-                            {doc.name} — {doc.clinic}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between items-center mb-1.5">
-                        <label className="text-xs font-bold text-slate-700">
-                          Doctor Security PIN Code:
-                        </label>
-                        <span className="text-[10px] text-sky-700 font-mono font-bold">Default Demo: 1234</span>
-                      </div>
-                      <input
-                        type="password"
-                        value={doctorPin}
-                        onChange={(e) => setDoctorPin(e.target.value)}
-                        placeholder="Enter 4-digit PIN (1234)"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 font-mono tracking-widest"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-black text-xs shadow-lg shadow-sky-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-                    >
-                      <span>Authenticate Clinician Session</span>
-                      <ArrowRight size={14} />
-                    </button>
-
-                    {/* Quick Clinician Profile Shortcuts */}
-                    <div className="pt-2 border-t border-sky-900/10 space-y-2">
-                      <span className="text-[11px] text-slate-500 block font-semibold">
-                        1-Click Verified Clinician Access:
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onDoctorLogin(verifiedDoctors[0], 'patients')}
-                          className="p-2.5 rounded-xl bg-sky-50/60 hover:bg-sky-50 border border-sky-200/80 text-left transition-colors cursor-pointer"
-                        >
-                          <div className="font-bold text-xs text-slate-900 truncate">Dr. Alex Vance</div>
-                          <div className="text-[10px] text-sky-700 font-semibold truncate">PT, DPT, PhD • Sports Med</div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDoctorLogin(verifiedDoctors[1] || verifiedDoctors[0], 'patients')}
-                          className="p-2.5 rounded-xl bg-sky-50/60 hover:bg-sky-50 border border-sky-200/80 text-left transition-colors cursor-pointer"
-                        >
-                          <div className="font-bold text-xs text-slate-900 truncate">Dr. Sarah Lin</div>
-                          <div className="text-[10px] text-sky-700 font-semibold truncate">MD • Orthopedic Surgery</div>
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-                {/* TAB 2B: Doctor Register */}
-                {doctorTab === 'register' && (
-                  <form onSubmit={handleDoctorRegisterSubmit} className="space-y-3 pt-1">
-                    {docRegError && (
-                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-                        {docRegError}
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-700 block mb-1">Full Name & Degrees</label>
-                      <input
-                        type="text"
-                        value={docName}
-                        onChange={(e) => setDocName(e.target.value)}
-                        placeholder="e.g. Dr. Robert Miller, PT, DPT, OCS"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                        required
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Medical Specialty</label>
-                        <input
-                          type="text"
-                          value={docSpecialty}
-                          onChange={(e) => setDocSpecialty(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Medical License / NPI</label>
-                        <input
-                          type="text"
-                          value={docLicense}
-                          onChange={(e) => setDocLicense(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-700 block mb-1">Hospital / Clinic Facility</label>
-                      <input
-                        type="text"
-                        value={docClinic}
-                        onChange={(e) => setDocClinic(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                        required
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Clinical Department</label>
-                        <input
-                          type="text"
-                          value={docDepartment}
-                          onChange={(e) => setDocDepartment(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-700 block mb-1">4-Digit Clinician PIN</label>
-                        <input
-                          type="password"
-                          maxLength={6}
-                          value={docPin}
-                          onChange={(e) => setDocPin(e.target.value)}
-                          placeholder="1234"
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 font-mono tracking-widest focus:ring-2 focus:ring-sky-500/20"
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-black text-xs shadow-lg shadow-sky-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
-                    >
-                      <span>Register Clinician Credentials & Open Workspace</span>
-                      <ArrowRight size={14} />
-                    </button>
-                  </form>
-                )}
-
               </div>
-            )}
 
           </div>
 
@@ -1597,13 +1362,22 @@ export default function LandingPage({
               </div>
             </div>
 
-            <div className="flex items-center gap-6 text-xs font-semibold">
+            <div className="flex flex-wrap items-center justify-center gap-5 sm:gap-6 text-xs font-semibold">
               <button type="button" onClick={() => scrollToSection('hero')} className="hover:text-slate-900 transition-colors cursor-pointer">Home</button>
               <button type="button" onClick={() => scrollToSection('about')} className="hover:text-slate-900 transition-colors cursor-pointer">About</button>
               <button type="button" onClick={() => scrollToSection('mission')} className="hover:text-slate-900 transition-colors cursor-pointer">Mission</button>
               <button type="button" onClick={() => scrollToSection('activities')} className="hover:text-slate-900 transition-colors cursor-pointer">Activities</button>
               <button type="button" onClick={() => scrollToSection('contact')} className="hover:text-slate-900 transition-colors cursor-pointer">Contact</button>
-              <button type="button" onClick={() => scrollToSection('portals')} className="text-sky-700 hover:text-sky-800 font-bold cursor-pointer">Portals</button>
+              <button type="button" onClick={() => navigateToPortal('signin')} className="text-sky-700 hover:text-sky-800 font-bold cursor-pointer">Patient Portal</button>
+              <button
+                type="button"
+                onClick={openStaffPortal}
+                className="text-slate-400 hover:text-slate-700 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer underline-offset-4 hover:underline"
+                id="footer-staff-portal-link"
+              >
+                <Lock size={11} />
+                <span>Hospital Staff &amp; Admin</span>
+              </button>
             </div>
 
           </div>
@@ -1616,6 +1390,15 @@ export default function LandingPage({
           </div>
         </footer>
       </div>
+
+      {/* Dedicated Hospital Staff & Admin Portal Modal (/staff) */}
+      <HospitalStaffPortal
+        isOpen={isStaffPortalOpen}
+        onClose={closeStaffPortal}
+        verifiedDoctors={verifiedDoctors}
+        onDoctorLogin={onDoctorLogin}
+        onOnboardDoctor={onOnboardDoctor}
+      />
     </div>
   );
 }
