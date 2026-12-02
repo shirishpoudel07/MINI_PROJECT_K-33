@@ -152,12 +152,10 @@ export default function LandingPage({
   const [patError, setPatError] = useState('');
   const [isPatSubmitting, setIsPatSubmitting] = useState(false);
 
-  // Keep selected doctor valid if roster updates
-  useEffect(() => {
-    if (verifiedDoctors.length > 0 && !verifiedDoctors.some(d => d.name === patDoctor)) {
-      setPatDoctor(verifiedDoctors[0].name);
-    }
-  }, [verifiedDoctors, patDoctor]);
+  // Derive active doctor selection from live roster (updates immediately when new doctors are onboarded)
+  const effectivePatDoctor = verifiedDoctors.some(d => d.name === patDoctor)
+    ? patDoctor
+    : (verifiedDoctors[0]?.name || patDoctor);
 
   // Contact Form State
   const [contactName, setContactName] = useState('');
@@ -242,14 +240,14 @@ export default function LandingPage({
     setIsPatSubmitting(true);
     const patientId = `p${Date.now()}`;
 
-    const matchedDoctor = verifiedDoctors.find(d => d.name === patDoctor);
+    const matchedDoctor = verifiedDoctors.find(d => d.name === effectivePatDoctor);
 
     const welcomeDoctorMsg = {
       id: `m_welcome_${Date.now()}`,
       sender: 'doctor',
       sender_id: matchedDoctor?.id || 'doctor',
       receiver_id: patientId,
-      text: `Hello ${patName.trim()}, welcome to VirtuHeal Rehabilitation. I am ${patDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${patCondition.trim()}. Let's work together toward a full recovery! How is your current pain and mobility feeling today?`,
+      text: `Hello ${patName.trim()}, welcome to VirtuHeal Rehabilitation. I am ${effectivePatDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${patCondition.trim()}. Let's work together toward a full recovery! How is your current pain and mobility feeling today?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
@@ -267,7 +265,7 @@ export default function LandingPage({
       name: patName.trim(),
       pin: cleanPin || '1234',
       condition: patCondition.trim(),
-      assignedDoctor: patDoctor,
+      assignedDoctor: effectivePatDoctor,
       assignedDoctorId: matchedDoctor?.id || null,
       adherenceScore: 100,
       consistencyStreak: 1,
@@ -863,7 +861,7 @@ export default function LandingPage({
                       <div>
                         <label className="text-[11px] font-bold text-slate-700 block mb-1">Select Your Doctor</label>
                         <select
-                          value={patDoctor}
+                          value={effectivePatDoctor}
                           onChange={(e) => setPatDoctor(e.target.value)}
                           className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
                         >
