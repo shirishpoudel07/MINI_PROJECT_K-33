@@ -255,6 +255,7 @@ function App() {
 
               return {
                 ...serverPat,
+                pin: serverPat.pin || localPat.pin || '1234',
                 condition: serverPat.condition || localPat.condition,
                 // Keep Shirish demo working with his videos; for all other patients preserve strict per-patient list (including [])
                 activeVideos: isShirishDemo
@@ -476,6 +477,21 @@ function App() {
 
   const handleDoctorLoginSuccess = (doctorProfile) => {
     handleSelectDoctor(doctorProfile);
+  };
+
+  const handleOnboardDoctor = (newDoctor) => {
+    const doctorWithTime = {
+      ...newDoctor,
+      id: newDoctor.id || `doc_${Date.now()}`,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    };
+    setVerifiedDoctors(prev => {
+      const updated = [doctorWithTime, ...prev.filter(d => d.id !== doctorWithTime.id)];
+      try {
+        localStorage.setItem('virtuheal_doctors', JSON.stringify(updated));
+      } catch { }
+      return updated;
+    });
   };
 
   const handleRegisterDoctor = (newDoctor) => {
@@ -763,6 +779,7 @@ function App() {
             setAuthRole('doctor');
             setCurrentView('dashboard');
           }}
+          onOnboardDoctor={handleOnboardDoctor}
           onNavigateEnvironment={handleNavigateEnvironment}
           isBackendConnected={isBackendConnected}
         />

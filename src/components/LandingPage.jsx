@@ -25,6 +25,7 @@ import {
   Home
 } from 'lucide-react';
 import { createPatient } from '../api/client';
+import HospitalStaffPortal from './HospitalStaffPortal';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -34,7 +35,7 @@ export default function LandingPage({
   onPatientLogin,
   onPatientRegister,
   onDoctorLogin,
-  onDoctorRegister,
+  onOnboardDoctor,
   isBackendConnected = false
 }) {
   // Mobile Navigation Drawer
@@ -93,15 +94,45 @@ export default function LandingPage({
     };
   }, []);
 
-  // Active Role Tab in the Doctor & Patient Entry Hub: 'patient' | 'doctor'
-  const [activePortalRole, setActivePortalRole] = useState('patient');
-
   // Sub-tabs for Patient: 'signin' | 'register'
   const [patientTab, setPatientTab] = useState('signin');
-  // Sub-tabs for Doctor: 'signin' | 'register'
-  const [doctorTab, setDoctorTab] = useState('signin');
 
-  // Ref for smooth scrolling to Doctor & Patient Entry Hub
+  // Dedicated Hospital Staff & Admin Portal Modal / /staff route
+  const [isStaffPortalOpen, setIsStaffPortalOpen] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.location.pathname === '/staff';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setIsStaffPortalOpen(window.location.pathname === '/staff');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openStaffPortal = () => {
+    setIsStaffPortalOpen(true);
+    try {
+      if (window.location.pathname !== '/staff') {
+        window.history.pushState({ staffPortal: true }, '', '/staff');
+      }
+    } catch { }
+  };
+
+  const closeStaffPortal = () => {
+    setIsStaffPortalOpen(false);
+    try {
+      if (window.location.pathname === '/staff') {
+        window.history.pushState({}, '', '/');
+      }
+    } catch { }
+  };
+
+  // Ref for smooth scrolling to Patient Access Hub
   const entryHubRef = useRef(null);
 
   // Patient Card: Sign In Form State
@@ -115,24 +146,18 @@ export default function LandingPage({
   const [patCondition, setPatCondition] = useState('ACL Reconstruction');
   const [patPain, setPatPain] = useState(4);
   const [patDoctor, setPatDoctor] = useState(verifiedDoctors[0]?.name || 'Dr. Alex Vance, PT, DPT, PhD');
+  const [patRegPin, setPatRegPin] = useState('');
   const [patUploadedFile, setPatUploadedFile] = useState(null);
   const [patNotes, setPatNotes] = useState('MRI Scan: Full thickness tear of anterior cruciate ligament with mild bone contusion. Cleared for Phase II active-assisted physical therapy.');
   const [patError, setPatError] = useState('');
   const [isPatSubmitting, setIsPatSubmitting] = useState(false);
 
-  // Doctor Card: Sign In State
-  const [selectedDoctorId, setSelectedDoctorId] = useState(verifiedDoctors[0]?.id || 'doc_1');
-  const [doctorPin, setDoctorPin] = useState('');
-  const [doctorError, setDoctorError] = useState('');
-
-  // Doctor Card: Register Form State
-  const [docName, setDocName] = useState('');
-  const [docClinic, setDocClinic] = useState('VirtuHeal Center for Advanced Human Performance');
-  const [docSpecialty, setDocSpecialty] = useState('Sports Medicine & Orthopedic Rehabilitation');
-  const [docDepartment, setDocDepartment] = useState('Department of Physical Medicine');
-  const [docLicense, setDocLicense] = useState('NY-PT-049821');
-  const [docPin, setDocPin] = useState('1234');
-  const [docRegError, setDocRegError] = useState('');
+  // Keep selected doctor valid if roster updates
+  useEffect(() => {
+    if (verifiedDoctors.length > 0 && !verifiedDoctors.some(d => d.name === patDoctor)) {
+      setPatDoctor(verifiedDoctors[0].name);
+    }
+  }, [verifiedDoctors, patDoctor]);
 
   // Contact Form State
   const [contactName, setContactName] = useState('');
@@ -150,14 +175,9 @@ export default function LandingPage({
     }
   };
 
-  // Scroll to Entry Hub with specific portal pre-selected
-  const navigateToPortal = (role, tab = 'signin') => {
-    setActivePortalRole(role);
-    if (role === 'patient') {
-      setPatientTab(tab);
-    } else {
-      setDoctorTab(tab);
-    }
+  // Scroll to Patient Access Hub with specific tab pre-selected ('signin' | 'register')
+  const navigateToPortal = (tab = 'signin') => {
+    setPatientTab(tab);
     setMobileMenuOpen(false);
     if (entryHubRef.current) {
       entryHubRef.current.scrollIntoView({ behavior: 'smooth' });
@@ -186,13 +206,14 @@ export default function LandingPage({
     );
 
     if (!matched) {
-      setPatLoginError(`No registered patient found matching "${patLoginId}". Please check your Medical ID / Full Name or switch to "Register as Patient".`);
+      setPatLoginError(`No registered patient found matching "${patLoginId}". Please check your Medical ID / Full Name or switch to "Patient Registration".`);
       return;
     }
 
     const enteredPin = patLoginPin.trim();
-    if (enteredPin && enteredPin !== '1234' && enteredPin !== (matched.pin || '1234')) {
-      setPatLoginError('Incorrect password or PIN code. Default clinical demo PIN is 1234.');
+    const expectedPin = String(matched.pin || '1234').trim();
+    if (!enteredPin || enteredPin !== expectedPin) {
+      setPatLoginError('Incorrect patient PIN code. Please enter your 4-digit PIN (Demo PIN for Shirish: 1234).');
       return;
     }
 
@@ -210,6 +231,11 @@ export default function LandingPage({
     }
     if (!patCondition.trim()) {
       setPatError('Please specify your physical injury or condition.');
+      return;
+    }
+    const cleanPin = patRegPin.trim();
+    if (cleanPin && cleanPin.length < 4) {
+      setPatError('Please set a Login PIN with at least 4 digits/characters.');
       return;
     }
 
@@ -239,6 +265,7 @@ export default function LandingPage({
     const payload = {
       id: patientId,
       name: patName.trim(),
+      pin: cleanPin || '1234',
       condition: patCondition.trim(),
       assignedDoctor: patDoctor,
       assignedDoctorId: matchedDoctor?.id || null,
@@ -272,6 +299,7 @@ export default function LandingPage({
       const mergedPatient = {
         ...payload,
         ...(serverPatient?.id ? serverPatient : {}),
+        pin: serverPatient?.pin || payload.pin,
         assignedDoctor: serverPatient?.assignedDoctor || payload.assignedDoctor,
         medicalReport: (serverPatient?.medicalReport && typeof serverPatient.medicalReport === 'object')
           ? serverPatient.medicalReport
@@ -295,57 +323,6 @@ export default function LandingPage({
       type: 'application/pdf'
     });
     setPatNotes('Orthopedic Hospital Report: Patient cleared for formal outpatient physical therapy. Focus on terminal extension (0 deg), quad activation, and edema management.');
-  };
-
-  // Handle Doctor Sign In
-  const handleDoctorSignInSubmit = (e) => {
-    e.preventDefault();
-    setDoctorError('');
-
-    const doc = verifiedDoctors.find(d => d.id === selectedDoctorId) || verifiedDoctors[0];
-    const targetPin = doc?.pin || '1234';
-
-    if (doctorPin.trim() !== targetPin && doctorPin.trim() !== '1234') {
-      setDoctorError('Incorrect clinician PIN. Default clinical demo PIN is 1234.');
-      return;
-    }
-
-    onDoctorLogin(doc, 'patients');
-  };
-
-  // Handle Doctor Registration
-  const handleDoctorRegisterSubmit = (e) => {
-    e.preventDefault();
-    setDocRegError('');
-
-    if (!docName.trim()) {
-      setDocRegError('Please enter your full legal clinician name & degree.');
-      return;
-    }
-    if (!docClinic.trim()) {
-      setDocRegError('Please enter your hospital or clinic name.');
-      return;
-    }
-
-    const short = docName.split(',')[0].trim();
-    const newDoc = {
-      id: `doc_${Date.now()}`,
-      name: docName.trim(),
-      shortName: short.startsWith('Dr.') ? short : `Dr. ${short}`,
-      title: docSpecialty.trim() || 'Attending Physical Therapist',
-      department: docDepartment.trim() || 'Department of Physical Medicine',
-      clinic: docClinic.trim(),
-      location: 'New York, NY',
-      email: `${short.toLowerCase().replace(/[^a-z]/g, '')}@virtuheal.med`,
-      phone: '+1 (555) 382-9012',
-      license: docLicense.trim() || 'NY-PT-049821',
-      npi: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-      avatar: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-      pin: docPin.trim() || '1234',
-      specialties: [docSpecialty.trim()]
-    };
-
-    onDoctorRegister(newDoc);
   };
 
   // Handle Contact Form Submission
@@ -465,34 +442,26 @@ export default function LandingPage({
             </button>
           </nav>
 
-          {/* Desktop Action CTAs (Doctor & Patient Direct Buttons) */}
+          {/* Desktop Action CTAs (100% Patient-Facing) */}
           <div className="hidden sm:flex items-center gap-2">
             <button
               type="button"
-              onClick={() => navigateToPortal('patient', 'signin')}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:text-slate-900 bg-white/90 hover:bg-white border border-slate-200 hover:border-sky-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
-              title="Patient Recovery Portal"
+              onClick={() => navigateToPortal('signin')}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:text-slate-900 bg-white/90 hover:bg-white border border-slate-200 hover:border-sky-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
+              title="Patient Login"
             >
-              <User size={13} className="text-sky-600" />
-              <span>Patient Portal</span>
-            </button>
-            
-            <button
-              type="button"
-              onClick={() => navigateToPortal('doctor', 'signin')}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:text-slate-900 bg-white/90 hover:bg-white border border-slate-200 hover:border-sky-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
-              title="Doctor Clinical Workspace"
-            >
-              <Stethoscope size={13} className="text-sky-600" />
-              <span>Doctor Workspace</span>
+              <KeyRound size={13} className="text-sky-600" />
+              <span>Patient Login</span>
             </button>
 
             <button
               type="button"
-              onClick={() => navigateToPortal(activePortalRole, 'signin')}
+              onClick={() => navigateToPortal('register')}
               className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 shadow-md shadow-sky-600/25 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="Patient Registration"
             >
-              <span>Login / Register</span>
+              <UserPlus size={13} />
+              <span>Patient Registration</span>
               <ArrowRight size={13} />
             </button>
           </div>
@@ -568,22 +537,22 @@ export default function LandingPage({
               <button
                 type="button"
                 onClick={() => {
-                  navigateToPortal('patient', 'signin');
+                  navigateToPortal('signin');
                 }}
-                className="py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 border border-sky-500/30 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                className="py-2.5 px-3 rounded-xl bg-white hover:bg-sky-50 text-sky-800 border border-sky-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
               >
-                <User size={13} />
-                <span>Patient Portal</span>
+                <KeyRound size={13} />
+                <span>Patient Login</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  navigateToPortal('doctor', 'signin');
+                  navigateToPortal('register');
                 }}
-                className="py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 border border-sky-500/30 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
               >
-                <Stethoscope size={13} />
-                <span>Doctor Workspace</span>
+                <UserPlus size={13} />
+                <span>Register</span>
               </button>
             </div>
           </div>
@@ -619,25 +588,27 @@ export default function LandingPage({
               VirtuHeal delivers precision hospital-grade recovery straight to your browser. Experience 60&nbsp;FPS computer vision motion tracking, doctor-prescribed exercise dosage, and unbroken continuity with your orthopedic specialist—all from home with zero wearables.
             </p>
 
-            {/* Call To Actions */}
+            {/* Call To Actions (100% Patient-Facing) */}
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => navigateToPortal('patient', 'signin')}
+                onClick={() => navigateToPortal('signin')}
                 className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-bold text-xs sm:text-sm shadow-md shadow-sky-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-98"
                 id="hero-start-cta"
               >
-                <span>Patient Portal</span>
+                <KeyRound size={15} />
+                <span>Patient Login</span>
                 <ArrowRight size={15} />
               </button>
 
               <button
                 type="button"
-                onClick={() => navigateToPortal('doctor', 'signin')}
+                onClick={() => navigateToPortal('register')}
                 className="w-full sm:w-auto px-5 py-3 rounded-xl bg-white/95 hover:bg-white text-slate-800 border border-sky-900/15 hover:border-sky-500/40 font-bold text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-98"
-                id="hero-doctor-cta"
+                id="hero-register-cta"
               >
-                <span>Doctor Workspace</span>
+                <UserPlus size={15} className="text-sky-600" />
+                <span>Patient Registration</span>
               </button>
 
               <button
@@ -670,7 +641,7 @@ export default function LandingPage({
         </section>
 
         {/* ============================================================== */}
-        {/* 3. DEDICATED DOCTOR & PATIENT ENTRY HUB (#portals / #login)     */}
+        {/* 3. PATIENT ACCESS HUB (#portals)                               */}
         {/* ============================================================== */}
         <section 
           id="portals" 
@@ -682,52 +653,19 @@ export default function LandingPage({
             {/* Section Header */}
             <div className="text-center max-w-2xl mx-auto space-y-3">
               <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-sky-500/15 text-sky-800 border border-sky-500/30">
-                Healthcare Access Hub
+                Hospital Patient Portal
               </span>
               <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-                Select Your Role to Enter VirtuHeal
+                Access Your Home Rehabilitation Plan
               </h2>
               <p className="text-slate-600 text-xs sm:text-sm leading-relaxed">
-                Whether you are a patient working through recovery or an attending clinician supervising protocols, select your portal below to sign in or register.
+                Sign in with your Patient ID or full name and PIN, or register as a new patient and select your attending hospital doctor.
               </p>
-
-              {/* Portal Switcher Buttons */}
-              <div className="flex items-center justify-center gap-2 p-1.5 bg-white/80 rounded-2xl border border-sky-900/10 max-w-md mx-auto mt-4 shadow-sm">
-                <button
-                  type="button"
-                  onClick={() => setActivePortalRole('patient')}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                    activePortalRole === 'patient'
-                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-600/25'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <User size={15} />
-                  <span>I am a Patient</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActivePortalRole('doctor')}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                    activePortalRole === 'doctor'
-                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-600/25'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Stethoscope size={15} />
-                  <span>I am a Doctor</span>
-                </button>
-              </div>
             </div>
 
-            {/* ROLE-ISOLATED CLINICAL ACCESS PORTALS */}
+            {/* PATIENT RECOVERY PORTAL CARD */}
             <div className="max-w-2xl mx-auto w-full transition-all duration-300">
-              
-              {/* ========================================================= */}
-              {/* PORTAL CARD 1: PATIENT PORTAL (Strictly for Patients)     */}
-              {/* ========================================================= */}
-              {activePortalRole === 'patient' && (
-                <div className="relative rounded-3xl border transition-all duration-300 p-6 sm:p-8 flex flex-col shadow-2xl overflow-hidden bg-gradient-to-b from-white via-sky-50/30 to-white border-sky-500/80 ring-4 ring-sky-500/15 shadow-sky-950/10 animate-fade-in">
+              <div className="relative rounded-3xl border transition-all duration-300 p-6 sm:p-8 flex flex-col shadow-2xl overflow-hidden bg-gradient-to-b from-white via-sky-50/30 to-white border-sky-500/80 ring-4 ring-sky-500/15 shadow-sky-950/10 animate-fade-in">
                 {/* Subtle Ambient Glow */}
                 <div className="absolute -top-16 -right-16 w-48 h-48 bg-sky-400/15 rounded-full blur-2xl pointer-events-none" />
                 
@@ -744,12 +682,12 @@ export default function LandingPage({
                           Recovery Suite
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">Are you a patient undergoing physical therapy?</p>
+                      <p className="text-xs text-slate-500 mt-0.5">Personalized guided exercises &amp; AI posture coaching</p>
                     </div>
                   </div>
                 </div>
 
-                {/* Sub-tabs: Sign In vs Register */}
+                {/* Sub-tabs: Patient Login vs Patient Registration */}
                 <div className="grid grid-cols-2 gap-2 p-1 bg-sky-50/80 rounded-xl my-4 text-xs font-bold border border-sky-100">
                   <button
                     type="button"
@@ -761,7 +699,7 @@ export default function LandingPage({
                     }`}
                   >
                     <KeyRound size={13} />
-                    <span>Patient Sign In</span>
+                    <span>Patient Login</span>
                   </button>
                   <button
                     type="button"
@@ -773,7 +711,7 @@ export default function LandingPage({
                     }`}
                   >
                     <UserPlus size={13} />
-                    <span>Register as Patient</span>
+                    <span>Patient Registration</span>
                   </button>
                 </div>
 
