@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import PatientWorkspace from './components/PatientWorkspace';
 import PatientPortal from './components/PatientPortal';
-import { initialPatients, patientExercises } from './data/mockData';
+import { initialPatients, patientExercises, DEPRECATED_EXERCISE_IDS } from './data/mockData';
 import { fetchPatients, sendMessage, assignVideo, getSocket } from './api/client';
 import { isPatientAssignedToDoctor } from './utils/doctorHelpers';
 
@@ -34,10 +34,11 @@ function App() {
                 name: 'Shirish Poudel',
                 condition: initialPatients[0].condition,
                 activeVideos: (() => {
-                  const existingList = Array.isArray(existingShirish?.activeVideos) ? existingShirish.activeVideos : [];
+                  const existingList = (Array.isArray(existingShirish?.activeVideos) ? existingShirish.activeVideos : [])
+                    .filter(v => v && !DEPRECATED_EXERCISE_IDS.has(v.id) && !DEPRECATED_EXERCISE_IDS.has(v.videoId));
                   const updatedExisting = existingList.map(v => {
                     const fresh = patientExercises.find(e => e.id === v.id || e.id === v.videoId || e.title === v.title);
-                    return fresh ? { ...v, ...fresh } : v;
+                    return fresh ? { ...v, ...fresh, id: v.id || fresh.id, sets: Number(v.sets) || fresh.sets, reps: Number(v.reps) || fresh.reps } : v;
                   });
                   const existingTitles = new Set(updatedExisting.map(v => v.title));
                   const additions = patientExercises.filter(e => !existingTitles.has(e.title));
@@ -618,22 +619,34 @@ function App() {
     // Persist to backend
     try {
       const result = await assignVideo(patientId, {
-        videoId: videoObj.id,
+        videoId: videoObj.videoId || videoObj.id,
+        youtubeId: videoObj.youtubeId,
         title: videoObj.title,
         duration: videoObj.duration,
         thumbnail: videoObj.thumbnail,
         videoUrl: videoObj.videoUrl,
+        trackingPreset: videoObj.trackingPreset,
+        configId: videoObj.configId,
+        category: videoObj.category,
         sets,
         reps,
         notes
       });
       if (result?.assignment && result?.message) {
+        const mergedAssignment = {
+          ...optimisticActiveVideo,
+          ...result.assignment,
+          trackingPreset: result.assignment.trackingPreset || videoObj.trackingPreset,
+          configId: result.assignment.configId || videoObj.configId,
+          youtubeId: result.assignment.youtubeId || videoObj.youtubeId,
+          channelTitle: videoObj.channelTitle,
+        };
         setPatients(prevPatients => {
           const updated = prevPatients.map(patient => {
             if (patient.id === patientId) {
               return {
                 ...patient,
-                activeVideos: (patient.activeVideos || []).map(v => v.id === optimisticActiveVideo.id ? result.assignment : v),
+                activeVideos: (patient.activeVideos || []).map(v => v.id === optimisticActiveVideo.id ? mergedAssignment : v),
                 messages: (patient.messages || []).map(m => m.id === optimisticChatMessage.id ? { ...result.message, sets, reps, notes, isPlan: true } : m)
               };
             }
@@ -799,6 +812,7 @@ function App() {
               />
               <PatientWorkspace
                 patient={selectedPatient}
+                patients={patients}
                 onSendMessage={handleSendMessage}
                 onAssignVideo={handleAssignVideo}
                 onUpdatePatient={handleUpdatePatient}

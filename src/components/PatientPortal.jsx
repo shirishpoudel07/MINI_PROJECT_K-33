@@ -30,7 +30,7 @@ import { sounds } from '../utils/soundEffects';
 import { getAssignedDoctorForPatient } from '../utils/doctorHelpers';
 import AiMotionCoachModal from './AiMotionCoachModal';
 import PatientRegistrationModal from './PatientRegistrationModal';
-import { patientExercises } from '../data/mockData';
+import { patientExercises, resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
 import MedicalReportModal from './MedicalReportModal';
 
 export default function PatientPortal({ 
@@ -317,31 +317,7 @@ export default function PatientPortal({
     : patientExercises;
 
   const exercises = React.useMemo(() => {
-    const list = (rawVideos && rawVideos.length > 0) ? rawVideos : patientExercises;
-    return list.map(v => {
-      const cvDef = patientExercises.find(e => e.id === v.id || e.id === v.videoId || e.title === v.title);
-      let youtubeId = v.youtubeId || cvDef?.youtubeId;
-      if (!youtubeId && v.videoUrl) {
-        const match = v.videoUrl.match(/(?:embed\/|v=|vi\/|youtu\.be\/|\/v\/)([\w-]{11})/);
-        if (match) youtubeId = match[1];
-      }
-      return {
-        ...v,
-        ...(cvDef || {}),
-        title: cvDef?.title || v.title,
-        category: cvDef?.category || v.category,
-        target: cvDef?.target || v.target,
-        instructions: cvDef?.instructions || v.instructions,
-        sets: cvDef?.sets || v.sets,
-        reps: cvDef?.reps || v.reps,
-        youtubeId: cvDef?.youtubeId || youtubeId || v.youtubeId,
-        videoUrl: cvDef?.videoUrl || v.videoUrl,
-        thumbnail: cvDef?.thumbnail || v.thumbnail,
-        trackingJoints: cvDef?.trackingJoints || v.trackingJoints,
-        cvThresholds: cvDef?.cvThresholds || v.cvThresholds,
-        invertLogic: cvDef?.invertLogic !== undefined ? cvDef.invertLogic : v.invertLogic
-      };
-    });
+    return normalizeAssignedExercises(rawVideos, patientExercises);
   }, [rawVideos]);
   const totalExercises = exercises.length;
   const completedCount = completedExerciseIds.size;
@@ -959,11 +935,11 @@ export default function PatientPortal({
                     
                     {/* Left: Video Demonstration Frame (lg:col-span-5) */}
                     <div className="lg:col-span-5 space-y-3">
-                      {activeExercise.youtubeId ? (
+                      {resolveYouTubeEmbedUrl(activeExercise) ? (
                         <div className="w-full aspect-video rounded-xl shadow-sm overflow-hidden bg-slate-950 border border-slate-200/90 relative">
                           <iframe
                             className="w-full aspect-video rounded-xl shadow-sm"
-                            src={`https://www.youtube.com/embed/${activeExercise.youtubeId}?rel=0&modestbranding=1`}
+                            src={resolveYouTubeEmbedUrl(activeExercise)}
                             title={activeExercise.title}
                             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                             allowFullScreen
@@ -1710,10 +1686,10 @@ export default function PatientPortal({
 
             {/* Video Player */}
             <div className="w-full aspect-video rounded-xl shadow-sm bg-black relative flex items-center justify-center overflow-hidden">
-              {activeVideoModal.youtubeId ? (
+              {resolveYouTubeEmbedUrl(activeVideoModal) ? (
                 <iframe
                   className="w-full aspect-video rounded-xl shadow-sm"
-                  src={`https://www.youtube.com/embed/${activeVideoModal.youtubeId}?autoplay=1&rel=0&modestbranding=1`}
+                  src={resolveYouTubeEmbedUrl(activeVideoModal)}
                   title={activeVideoModal.title}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen

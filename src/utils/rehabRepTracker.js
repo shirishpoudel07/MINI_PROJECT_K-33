@@ -349,11 +349,15 @@ export function createRehabRepTracker(exerciseTitle = '', customOptions = {}) {
 
   // Explicit cvThresholds or invertLogic passed in
   if (customOptions.cvThresholds) {
+    const isBicep = t.includes('flexion') || t.includes('curl') || t.includes('bicep') || (t.includes('elbow') && !t.includes('extension'));
+    // If it's elbow flexion and passed legacy 50/150, normalize to clinical 65/130
+    const high = (isBicep && customOptions.cvThresholds.high === 50) ? 65 : customOptions.cvThresholds.high;
+    const low = (isBicep && customOptions.cvThresholds.low === 150) ? 130 : customOptions.cvThresholds.low;
     return new RehabRepTracker({
-      windowSize: 8,
-      highThresh: customOptions.cvThresholds.high,
-      lowThresh: customOptions.cvThresholds.low,
-      cooldownFrames: 18,
+      windowSize: 7,
+      highThresh: high,
+      lowThresh: low,
+      cooldownFrames: 16,
       bufferDegrees: 10,
       inverted: Boolean(customOptions.invertLogic || customOptions.inverted),
       ...customOptions
@@ -373,13 +377,13 @@ export function createRehabRepTracker(exerciseTitle = '', customOptions = {}) {
     });
   }
 
-  // 2. Seated Elbow Flexion / Bicep Curls (Elbow Mobility: shoulder, elbow, wrist; high: 50, low: 150, invertLogic: true)
+  // 2. Seated Elbow Flexion / Bicep Curls (Elbow Mobility: shoulder, elbow, wrist; high: 65, low: 130, invertLogic: true)
   if (t.includes('flexion') || t.includes('curl') || t.includes('bicep') || (t.includes('elbow') && !t.includes('extension'))) {
     return new RehabRepTracker({
-      windowSize: 8,
-      highThresh: 50,
-      lowThresh: 150,
-      cooldownFrames: 18,
+      windowSize: 7,
+      highThresh: 65,
+      lowThresh: 130,
+      cooldownFrames: 16,
       bufferDegrees: 10,
       inverted: true,
       ...customOptions

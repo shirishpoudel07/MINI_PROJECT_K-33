@@ -20,13 +20,44 @@ import {
   Sparkles, 
   Check, 
   Layers,
-  Bell
+  Bell,
+  AlertTriangle,
+  Video,
+  UserCheck,
+  Activity,
+  Loader2
 } from 'lucide-react';
-import { availableVideos } from '../data/mockData';
+import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
+import { AI_TRACKING_PRESETS } from '../data/rehabExerciseConfig';
 import { sounds } from '../utils/soundEffects';
+
+function decodeHtmlEntities(text = '') {
+  if (!text) return '';
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function inferTrackingPresetFromTitle(title = '') {
+  const t = title.toLowerCase();
+  if (t.includes('elbow') || t.includes('bicep') || t.includes('curl') || t.includes('flexion')) {
+    return 'elbow_flexion';
+  }
+  if (t.includes('overhead') || t.includes('press') || t.includes('reach')) {
+    return 'overhead_reach';
+  }
+  if (t.includes('scapular') || t.includes('retract') || t.includes('posture') || t.includes('chin')) {
+    return 'posture_hold';
+  }
+  return 'shoulder_abduction';
+}
 
 export default function VideoAssignment({ 
   patient, 
+  patients = [],
   onAssignVideo, 
   _onToggleCollapse = null,
   isExpanded = true,
@@ -41,6 +72,21 @@ export default function VideoAssignment({
   const [activeSubView, setActiveSubView] = useState('routine'); // 'routine' | 'catalog' | 'custom'
   const [catalogCategory, setCatalogCategory] = useState('All');
   const [catalogSearch, setCatalogSearch] = useState('');
+
+  // YouTube Data API v3 Search & Review-Prescribe Modal State
+  const [ytSearchQuery, setYtSearchQuery] = useState('');
+  const [ytResults, setYtResults] = useState([]);
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytError, setYtError] = useState('');
+  const [ytHasSearched, setYtHasSearched] = useState(false);
+
+  const [reviewingYtVideo, setReviewingYtVideo] = useState(null);
+  const [reviewTitle, setReviewTitle] = useState('');
+  const [reviewPatientId, setReviewPatientId] = useState(patient?.id || '');
+  const [reviewReps, setReviewReps] = useState(10);
+  const [reviewSets, setReviewSets] = useState(3);
+  const [reviewPreset, setReviewPreset] = useState('shoulder_abduction');
+  const [reviewNotes, setReviewNotes] = useState('');
   
   // Modal & Toast States
   const [isMaximized, setIsMaximized] = useState(false);
@@ -57,7 +103,15 @@ export default function VideoAssignment({
   const videoRef = useRef(null);
   const modalVideoRef = useRef(null);
 
-  const activeVideos = patient?.activeVideos || [];
+  const patientOptions = useMemo(() => {
+    if (Array.isArray(patients) && patients.length > 0) return patients;
+    return patient ? [patient] : [];
+  }, [patients, patient]);
+
+  const rawActiveVideos = patient?.activeVideos;
+  const activeVideos = useMemo(() => {
+    return normalizeAssignedExercises(rawActiveVideos, availableVideos);
+  }, [rawActiveVideos]);
 
   // Determine current active video index and object
   const activeVideoId = (selectedActiveId && activeVideos.some(v => v.id === selectedActiveId))
@@ -207,6 +261,124 @@ export default function VideoAssignment({
     if (videoRef.current) videoRef.current.playbackRate = next;
   };
 
+  // YouTube Data API v3 search (only triggered on Search button click or Enter key)
+  const handleYoutubeSearch = async (e) => {
+    if (e) e.preventDefault();
+    const trimmed = ytSearchQuery.trim();
+    if (!trimmed) {
+      setYtError('Enter a physical therapy keyword (e.g., shoulder abduction, rotator cuff, bicep curl).');
+      return;
+    }
+
+    const API_KEY = import.meta.env.VITE_YOUTUBE_API_KEY;
+    if (!API_KEY) {
+      setYtError(
+        'YouTube Data API v3 key is missing. Add VITE_YOUTUBE_API_KEY=your_api_key to .env and restart the dev server, or prescribe from the curated Clinical Video Library below.'
+      );
+      setYtResults([]);
+      setYtHasSearched(true);
+      return;
+    }
+
+    setYtLoading(true);
+    setYtError('');
+    setYtHasSearched(true);
+
+    try {
+      const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&safeSearch=strict&maxResults=6&q=${encodeURIComponent(trimmed + ' physical therapy rehabilitation exercise')}&key=${encodeURIComponent(API_KEY)}`;
+      const response = await fetch(url);
+      const data = await response.json();
+
+      if (!response.ok) {
+        const reason = data?.error?.errors?.[0]?.reason || '';
+        const rawMsg = data?.error?.message || '';
+        if (response.status === 403 || reason.includes('quota') || reason.includes('Limit')) {
+          throw new Error(
+            'YouTube Data API quota exceeded or key restricted. Please try again later or prescribe from the curated Clinical Video Library below.'
+          );
+        }
+        throw new Error(rawMsg || `YouTube search failed (HTTP ${response.status}).`);
+      }
+
+      const items = (data?.items || [])
+        .filter((item) => item?.id?.videoId)
+        .map((item) => ({
+          videoId: item.id.videoId,
+          title: decodeHtmlEntities(item.snippet?.title || 'Tele-Rehab Exercise'),
+          channelTitle: decodeHtmlEntities(item.snippet?.channelTitle || 'YouTube Rehab'),
+          thumbnail:
+            item.snippet?.thumbnails?.high?.url ||
+            item.snippet?.thumbnails?.medium?.url ||
+            item.snippet?.thumbnails?.default?.url ||
+            `https://img.youtube.com/vi/${item.id.videoId}/hqdefault.jpg`,
+        }));
+
+      setYtResults(items);
+      if (items.length === 0) {
+        setYtError('No embeddable rehab videos matched that search. Try another shoulder or arm keyword.');
+      }
+    } catch (err) {
+      setYtResults([]);
+      setYtError(
+        err?.message ||
+          'Unable to reach YouTube Data API v3. Check your API key/network or use the Clinical Video Library below.'
+      );
+    } finally {
+      setYtLoading(false);
+    }
+  };
+
+  const handleOpenReviewModal = (ytVideo) => {
+    setReviewingYtVideo(ytVideo);
+    setReviewTitle(ytVideo.title);
+    setReviewPatientId(patient?.id || patientOptions[0]?.id || '');
+    setReviewReps(10);
+    setReviewSets(3);
+    setReviewPreset(inferTrackingPresetFromTitle(ytVideo.title));
+    setReviewNotes('');
+  };
+
+  const handleConfirmYoutubePrescribe = () => {
+    if (!reviewingYtVideo) return;
+    const targetPatientId = reviewPatientId || patient?.id || patientOptions[0]?.id;
+    if (!targetPatientId) return;
+
+    const presetObj =
+      AI_TRACKING_PRESETS.find((p) => p.value === reviewPreset) || AI_TRACKING_PRESETS[1];
+    const embedUrl = `https://www.youtube.com/embed/${reviewingYtVideo.videoId}`;
+    const prescribedObj = {
+      id: `yt_${reviewingYtVideo.videoId}`,
+      videoId: `yt_${reviewingYtVideo.videoId}`,
+      youtubeId: reviewingYtVideo.videoId,
+      title: reviewTitle.trim() || reviewingYtVideo.title,
+      videoUrl: embedUrl,
+      embedUrl,
+      thumbnail: reviewingYtVideo.thumbnail,
+      channelTitle: reviewingYtVideo.channelTitle,
+      duration: '2:00',
+      category: `YouTube Rehab • ${presetObj.label}`,
+      trackingPreset: reviewPreset,
+      configId: presetObj.configId,
+      sets: Math.max(1, Number(reviewSets) || 3),
+      reps: Math.max(1, Number(reviewReps) || 10),
+      notes:
+        reviewNotes.trim() ||
+        `Perform controlled repetitions with steady breathing (${presetObj.label} AI tracking).`,
+      isCustomYoutube: true,
+    };
+
+    onAssignVideo(targetPatientId, prescribedObj);
+
+    const targetPatName =
+      patientOptions.find((p) => p.id === targetPatientId)?.name || patient?.name || 'Patient';
+    if (targetPatientId === patient?.id) {
+      setSelectedActiveId(prescribedObj.id);
+      setActiveSubView('routine');
+    }
+    setReviewingYtVideo(null);
+    showToast(`Prescribed "${prescribedObj.title}" (${presetObj.label}) to ${targetPatName}!`);
+  };
+
   return (
     <div className="flex flex-col h-full overflow-hidden animate-fade-in relative bg-slate-50/50">
       
@@ -318,10 +490,10 @@ export default function VideoAssignment({
             {/* Video Canvas */}
             <div className="relative aspect-video max-h-[360px] w-full bg-black flex items-center justify-center overflow-hidden group select-none">
               {isPlaying ? (
-                currentVideo?.youtubeId ? (
+                resolveYouTubeEmbedUrl(currentVideo) ? (
                   <iframe
-                    className="w-full aspect-video rounded-xl shadow-sm"
-                    src={`https://www.youtube.com/embed/${currentVideo.youtubeId}?autoplay=1&rel=0&modestbranding=1`}
+                    className="w-full h-full aspect-video rounded-xl shadow-sm"
+                    src={resolveYouTubeEmbedUrl(currentVideo)}
                     title={currentVideo.title}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
@@ -520,6 +692,109 @@ export default function VideoAssignment({
         </div>
 
         {/* ============================================================ */}
+        {/* SEARCH & PRESCRIBE TELE-REHAB EXERCISE (YOUTUBE DATA API v3) */}
+        {/* ============================================================ */}
+        <div className="bg-white rounded-2xl border border-blue-200/80 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-300 flex items-center justify-center shrink-0">
+                <Video size={15} />
+              </div>
+              <div>
+                <h3 className="text-xs sm:text-sm font-extrabold tracking-tight">
+                  Search &amp; Prescribe Tele-Rehab Exercise
+                </h3>
+                <p className="text-[10px] text-slate-300">
+                  Search embeddable physical therapy videos via YouTube Data API v3, preview, &amp; assign with an AI tracking preset
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+              SafeSearch • Quota-Protected
+            </span>
+          </div>
+
+          <div className="p-4 space-y-3.5">
+            <form onSubmit={handleYoutubeSearch} className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={ytSearchQuery}
+                  onChange={(e) => setYtSearchQuery(e.target.value)}
+                  placeholder="Search rehab topic (e.g., rotator cuff abduction, elbow flexion, scapular retraction)..."
+                  className="w-full bg-slate-50 border border-gray-300 text-slate-900 text-xs sm:text-sm rounded-xl pl-9 pr-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white placeholder:text-slate-400"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={ytLoading}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-extrabold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {ytLoading ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
+                <span>{ytLoading ? 'Searching...' : 'Search Rehab Videos'}</span>
+              </button>
+            </form>
+
+            {ytError && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                <AlertTriangle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed font-medium">{ytError}</span>
+              </div>
+            )}
+
+            {ytResults.length > 0 && (
+              <div className={`grid grid-cols-1 sm:grid-cols-2 ${isExpanded ? 'lg:grid-cols-3' : ''} gap-3 pt-1`}>
+                {ytResults.map((item) => (
+                  <div
+                    key={item.videoId}
+                    className="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-2xs hover:shadow-sm hover:border-blue-300 transition-all flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="relative aspect-video w-full bg-slate-900 overflow-hidden">
+                        <img
+                          src={item.thumbnail}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-slate-950/85 text-white text-[9px] font-bold border border-white/15">
+                          YouTube Rehab
+                        </span>
+                      </div>
+                      <div className="p-3 space-y-1">
+                        <h4 className="text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug" title={item.title}>
+                          {item.title}
+                        </h4>
+                        <p className="text-[11px] font-semibold text-slate-500 truncate">
+                          {item.channelTitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="px-3 pb-3 pt-1 border-t border-gray-100">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenReviewModal(item)}
+                        className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                      >
+                        <PlayCircle size={13} />
+                        <span>Review &amp; Prescribe</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!ytLoading && !ytError && ytHasSearched && ytResults.length === 0 && (
+              <p className="text-xs text-slate-400 text-center py-2">
+                No results displayed. Try searching a shoulder, elbow, or posture movement.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* ============================================================ */}
         {/* LOWER SECTION: TABS FOR ORDERED PLAYLIST & VIDEO CATALOG     */}
         {/* ============================================================ */}
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
@@ -664,10 +939,15 @@ export default function VideoAssignment({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 mt-1">
+                          <div className="flex items-center flex-wrap gap-1.5 mt-1">
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">
                               {video.sets || 3} Sets × {video.reps || 10} Reps
                             </span>
+                            {video.trackingPreset && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono">
+                                AI: {video.trackingPreset}
+                              </span>
+                            )}
                           </div>
 
                           <p className="text-[11px] text-slate-500 mt-1 line-clamp-1 italic">
@@ -954,10 +1234,10 @@ export default function VideoAssignment({
               <div className="bg-slate-950 rounded-xl overflow-hidden border border-slate-800 shadow-sm">
                 <div className="relative aspect-video max-h-44 sm:max-h-48 w-full bg-black flex items-center justify-center">
                   {isModalPlaying ? (
-                    (modalVideo?.youtubeId || currentVideo?.youtubeId) ? (
+                    resolveYouTubeEmbedUrl(modalVideo || currentVideo) ? (
                       <iframe
-                        className="w-full aspect-video rounded-xl shadow-sm"
-                        src={`https://www.youtube.com/embed/${modalVideo?.youtubeId || currentVideo?.youtubeId}?autoplay=1&rel=0&modestbranding=1`}
+                        className="w-full h-full aspect-video rounded-xl shadow-sm"
+                        src={resolveYouTubeEmbedUrl(modalVideo || currentVideo)}
                         title={modalVideo?.title || currentVideo?.title}
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                         allowFullScreen
@@ -1044,6 +1324,164 @@ export default function VideoAssignment({
                   })}
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* 5. YOUTUBE REVIEW & PRESCRIBE MODAL                            */}
+      {/* ============================================================== */}
+      {reviewingYtVideo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setReviewingYtVideo(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-gray-200 animate-slide-up">
+            <div className="px-5 py-3 border-b border-gray-200 flex items-center justify-between bg-slate-50 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Video size={17} className="text-blue-600 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                    Review &amp; Prescribe Rehab Exercise
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    Channel: {reviewingYtVideo.channelTitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewingYtVideo(null)}
+                className="text-gray-400 hover:text-gray-700 cursor-pointer p-1 rounded-lg"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              {/* Embedded YouTube Player */}
+              <div className="w-full aspect-video rounded-xl overflow-hidden bg-black border border-slate-200 shadow-sm">
+                <iframe
+                  className="w-full h-full aspect-video"
+                  src={`https://www.youtube.com/embed/${reviewingYtVideo.videoId}`}
+                  title={reviewTitle || reviewingYtVideo.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Exercise Title
+                </label>
+                <input
+                  type="text"
+                  value={reviewTitle}
+                  onChange={(e) => setReviewTitle(e.target.value)}
+                  className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1">
+                    <UserCheck size={12} className="text-blue-600" />
+                    <span>Assign to Patient</span>
+                  </label>
+                  <select
+                    value={reviewPatientId}
+                    onChange={(e) => setReviewPatientId(e.target.value)}
+                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
+                  >
+                    {patientOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.condition || 'Rehab'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1">
+                    <Activity size={12} className="text-emerald-600" />
+                    <span>AI Tracking Preset</span>
+                  </label>
+                  <select
+                    value={reviewPreset}
+                    onChange={(e) => setReviewPreset(e.target.value)}
+                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
+                  >
+                    {AI_TRACKING_PRESETS.map((preset) => (
+                      <option key={preset.value} value={preset.value}>
+                        {preset.label} ({preset.value})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Target Reps
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="50"
+                    value={reviewReps}
+                    onChange={(e) => setReviewReps(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Sets
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    value={reviewSets}
+                    onChange={(e) => setReviewSets(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Doctor Notes (Optional)
+                </label>
+                <textarea
+                  rows="2"
+                  value={reviewNotes}
+                  onChange={(e) => setReviewNotes(e.target.value)}
+                  placeholder="Optional guidance on tempo, posture, or pain-free range..."
+                  className="w-full bg-white border border-gray-300 text-gray-900 text-xs rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-gray-200 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setReviewingYtVideo(null)}
+                className="px-4 py-2 bg-slate-200/80 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmYoutubePrescribe}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-extrabold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <Check size={14} />
+                <span>Prescribe to Patient</span>
+              </button>
             </div>
           </div>
         </div>

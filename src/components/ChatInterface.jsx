@@ -389,8 +389,7 @@ export default function ChatInterface({
       title: 'Seated Active Shoulder Abduction',
       youtubeId: 'F_e3U4-Hbr8',
       videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8',
-      thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg',
-      localVideoUrl: '/videos/shoulder-abduction.mp4'
+      thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg'
     };
     sounds.playSend();
     // oxlint-disable-next-line react/purity

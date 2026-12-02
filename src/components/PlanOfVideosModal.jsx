@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Sparkles
 } from 'lucide-react';
+import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises } from '../data/mockData';
 
 export default function PlanOfVideosModal({ 
   isOpen, 
@@ -36,8 +37,11 @@ export default function PlanOfVideosModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Derive all active videos safely
-  const allPlanVideos = useMemo(() => patient?.activeVideos || [], [patient?.activeVideos]);
+  // Derive all active videos safely (preserving custom YouTube prescriptions)
+  const rawPlanVideos = patient?.activeVideos;
+  const allPlanVideos = useMemo(() => {
+    return normalizeAssignedExercises(rawPlanVideos, availableVideos);
+  }, [rawPlanVideos]);
 
   // Derived active playing video (avoids setState in effect)
   const playingVideoId = userSelectedVideoId !== null
@@ -196,10 +200,10 @@ export default function PlanOfVideosModal({
                     {/* Interactive Video Player Box in each 2x2 Cell */}
                     <div className="relative aspect-video max-h-40 sm:max-h-44 w-full bg-slate-950 overflow-hidden shrink-0 border-b border-gray-100">
                       {isPlaying ? (
-                        video.youtubeId ? (
+                        resolveYouTubeEmbedUrl(video) ? (
                           <iframe
-                            className="w-full aspect-video rounded-xl shadow-sm"
-                            src={`https://www.youtube.com/embed/${video.youtubeId}?autoplay=1&rel=0&modestbranding=1`}
+                            className="w-full h-full aspect-video rounded-xl shadow-sm"
+                            src={resolveYouTubeEmbedUrl(video)}
                             title={video.title}
                             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                             allowFullScreen

@@ -234,20 +234,15 @@ export default function LandingPage({
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    // Pre-assign gentle routine matching injury
-    const condLower = patCondition.toLowerCase();
-    let initialVideos = [];
-    if (condLower.includes('shoulder') || condLower.includes('rotator') || condLower.includes('arm')) {
-      initialVideos = [
-        { id: `v1_${Date.now()}`, videoId: 'vid_3', title: "Codman's Pendulum Exercises", duration: '1:45', thumbnail: 'https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80', videoUrl: '/videos/pendulum.mp4', sets: 3, reps: 15, notes: 'Gentle passive shoulder mobilization. Let arm hang completely relaxed.' },
-        { id: `v2_${Date.now()}`, videoId: 'vid_8', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://images.unsplash.com/photo-1518611012118-696072aa579a?auto=format&fit=crop&w=800&q=80', videoUrl: '/videos/shoulder-rotation.mp4', sets: 3, reps: 10, notes: 'Keep elbow pinned at 90 degrees against ribs.' }
-      ];
-    } else {
-      initialVideos = [
-        { id: `v1_${Date.now()}`, videoId: 'vid_4', title: 'Supine Heel Slides on Mat', duration: '2:00', thumbnail: 'https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?auto=format&fit=crop&w=800&q=80', videoUrl: '/videos/heel-slides.mp4', sets: 3, reps: 10, notes: 'Controlled knee flexion. Slide heel backward smoothly without sharp pain.' },
-        { id: `v2_${Date.now()}`, videoId: 'vid_1', title: 'Quad Sets (Isometric Activation)', duration: '2:15', thumbnail: 'https://images.unsplash.com/photo-1518611012118-696072aa579a?auto=format&fit=crop&w=800&q=80', videoUrl: '/videos/quad-sets.mp4', sets: 3, reps: 10, notes: 'Tighten thigh muscles, press knee flat into surface and hold 5 seconds.' }
-      ];
-    }
+    // Pre-assign verified 5 upper-body tele-rehab routines
+    const initialVideos = [
+      { id: `v1_${Date.now()}`, videoId: 'ex-cv-001', youtubeId: 'F_e3U4-Hbr8', title: 'Seated Active Shoulder Abduction', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8', sets: 2, reps: 10, notes: 'Perform controlled repetitions within comfort range.' },
+      { id: `v2_${Date.now()}`, videoId: 'ex-cv-002', youtubeId: 'Hs6FQNoI2TM', title: 'Seated Elbow Flexion', duration: '1:45', thumbnail: 'https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/Hs6FQNoI2TM', sets: 3, reps: 12, notes: 'Shoulder-Elbow-Wrist angle (flexion <= 85°, extension >= 125°).' },
+      { id: `v3_${Date.now()}`, videoId: 'ex-cv-003', youtubeId: 'QBm72rJ9pnA', title: 'Seated Overhead Reach', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/QBm72rJ9pnA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/QBm72rJ9pnA', sets: 3, reps: 10, notes: 'Overhead wrist elevation above shoulder level.' },
+      { id: `v4_${Date.now()}`, videoId: 'ex-cv-005', youtubeId: 'hJffqKmfnfA', title: 'Seated Scapular Retraction', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/hJffqKmfnfA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/hJffqKmfnfA', sets: 3, reps: 10, notes: 'Upper-body posture & shoulder alignment hold.' },
+      { id: `v5_${Date.now()}`, videoId: 'ex-cv-004', youtubeId: 'kuJjYd-rdww', title: 'Shoulder Wall Crawls', duration: '2:10', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', sets: 3, reps: 8, notes: 'Controlled upward shoulder/wrist elevation.' },
+      { id: `v6_${Date.now()}`, videoId: 'vid_8', youtubeId: 'MD-ddObx9QA', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', sets: 3, reps: 10, notes: 'Keep elbow pinned at 90 degrees against ribs, rotate forearm outward smoothly.' }
+    ];
 
     const payload = {
       id: patientId,

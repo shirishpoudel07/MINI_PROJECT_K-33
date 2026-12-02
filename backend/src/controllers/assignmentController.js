@@ -3,7 +3,7 @@ import prisma from '../prisma.js';
 export const assignVideoToPatient = async (req, res) => {
   try {
     const { id: patientId } = req.params;
-    const { videoId, title, duration, thumbnail, videoUrl, sets, reps, notes } = req.body;
+    const { videoId, youtubeId, title, duration, thumbnail, videoUrl, sets, reps, notes, trackingPreset, configId, category } = req.body;
 
     if (!videoUrl || !title) {
       return res.status(400).json({ error: 'title and videoUrl are required' });
@@ -14,6 +14,29 @@ export const assignVideoToPatient = async (req, res) => {
       return res.status(404).json({ error: 'Patient not found' });
     }
 
+    let resolvedVideoId = videoId || null;
+    if (resolvedVideoId) {
+      await prisma.exerciseVideo.upsert({
+        where: { id: resolvedVideoId },
+        update: {
+          title,
+          thumbnail: thumbnail || `https://img.youtube.com/vi/${youtubeId || 'UrAWAWQm634'}/hqdefault.jpg`,
+          videoUrl,
+          category: category || 'YouTube Tele-Rehab',
+          ...(trackingPreset ? { description: trackingPreset } : {}),
+        },
+        create: {
+          id: resolvedVideoId,
+          title,
+          duration: duration || '2:00',
+          thumbnail: thumbnail || `https://img.youtube.com/vi/${youtubeId || 'UrAWAWQm634'}/hqdefault.jpg`,
+          videoUrl,
+          category: category || 'YouTube Tele-Rehab',
+          description: trackingPreset || null,
+        },
+      });
+    }
+
     const assignmentId = `assign-${Date.now()}`;
     const todayDate = new Date().toISOString().split('T')[0];
 
@@ -22,7 +45,7 @@ export const assignVideoToPatient = async (req, res) => {
       data: {
         id: assignmentId,
         patientId,
-        videoId: videoId || null,
+        videoId: resolvedVideoId,
         title,
         duration: duration || null,
         thumbnail: thumbnail || null,
@@ -34,6 +57,13 @@ export const assignVideoToPatient = async (req, res) => {
         status: 'active'
       }
     });
+
+    const enrichedAssignment = {
+      ...assignment,
+      ...(trackingPreset ? { trackingPreset } : {}),
+      ...(configId ? { configId } : {}),
+      ...(youtubeId ? { youtubeId } : {}),
+    };
 
     // Automatically generate the doctor prescription chat message
     const messageId = `msg-${Date.now()}`;
@@ -88,10 +118,10 @@ export const assignVideoToPatient = async (req, res) => {
     // If socket.io io instance is attached to req.app
     const io = req.app.get('io');
     if (io) {
-      io.to(`patient-${patientId}`).emit('video_assigned', { patientId, assignment, message });
-      io.to(`patient-${patientId}`).emit('plan_assigned_notification', { patientId, notification: notificationPayload, assignment });
-      io.to('therapist-room').emit('video_assigned', { patientId, assignment, message });
-      io.to('therapist-room').emit('plan_assigned_notification', { patientId, notification: notificationPayload, assignment });
+      io.to(`patient-${patientId}`).emit('video_assigned', { patientId, assignment: enrichedAssignment, message });
+      io.to(`patient-${patientId}`).emit('plan_assigned_notification', { patientId, notification: notificationPayload, assignment: enrichedAssignment });
+      io.to('therapist-room').emit('video_assigned', { patientId, assignment: enrichedAssignment, message });
+      io.to('therapist-room').emit('plan_assigned_notification', { patientId, notification: notificationPayload, assignment: enrichedAssignment });
       io.emit('activity_update', {
         type: 'exercise',
         text: `Dr. assigned "${title}" to ${patient.name}`,
@@ -99,7 +129,7 @@ export const assignVideoToPatient = async (req, res) => {
       });
     }
 
-    res.status(201).json({ assignment, message, notification: notificationPayload });
+    res.status(201).json({ assignment: enrichedAssignment, message, notification: notificationPayload });
   } catch (error) {
     console.error('Error assigning video:', error);
     res.status(500).json({ error: 'Failed to assign video to patient' });

@@ -10,25 +10,25 @@ const initialPatients = [
     adherenceScore: 92,
     consistencyStreak: 14,
     activeVideos: [
-      { id: 'ex-cv-001', videoId: 'ex-cv-001', title: 'Seated Active Shoulder Abduction', dateAssigned: '2026-11-16', thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8', duration: '2:00', category: 'Shoulder Mobility', target: 'Deltoids, Shoulder Joint', instructions: 'Sit up straight facing the camera. Keep your arms straight and slowly raise both arms out to your sides until they are parallel to the floor, then lower them.', sets: 2, reps: 10, trackingJoints: ['hip', 'shoulder', 'elbow'], cvThresholds: { high: 80, low: 30 } },
-      { id: 'ex-cv-002', videoId: 'ex-cv-002', title: 'Seated Elbow Flexion', dateAssigned: '2026-11-17', thumbnail: 'https://img.youtube.com/vi/20xvAsCfuW8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/20xvAsCfuW8', duration: '1:45', category: 'Elbow Mobility', target: 'Biceps, Elbow Joint', instructions: 'Keep your elbows pinned to your ribs. Bend your elbows to bring your hands up toward your shoulders, then extend them fully downward.', sets: 3, reps: 12, trackingJoints: ['shoulder', 'elbow', 'wrist'], cvThresholds: { high: 50, low: 150 }, invertLogic: true },
-      { id: 'ex-cv-003', videoId: 'ex-cv-003', title: 'Seated Overhead Reach', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/zyS6eK6J_Hc/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/zyS6eK6J_Hc', duration: '2:00', category: 'Shoulder Range of Motion', target: 'Shoulders, Upper Back', instructions: 'Start with your hands near your shoulders. Press both hands straight up toward the ceiling as high as you comfortably can, then lower them.', sets: 2, reps: 10, trackingJoints: ['shoulder', 'elbow', 'wrist'], cvThresholds: { high: 160, low: 90 } },
-      { id: 'ex-cv-004', videoId: 'ex-cv-004', title: 'Shoulder Wall Crawls', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', duration: '2:10', category: 'Range of Motion', target: 'Shoulder Joint, Rotator Cuff', instructions: 'Stand facing a wall. Use your fingers to slowly crawl your hand up the wall into a mild stretch, then slowly crawl back down.', sets: 3, reps: 8, trackingJoints: ['shoulder', 'elbow', 'wrist'], cvThresholds: { high: 140, low: 70 } },
-      { id: 'ex-cv-005', videoId: 'ex-cv-005', title: 'Standing Scapular Retractions', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/UHlhyti-RBQ/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/UHlhyti-RBQ', duration: '2:15', category: 'Strengthening & Posture', target: 'Rhomboids, Middle Trapezius', instructions: 'Stand tall and squeeze your shoulder blades firmly together as if holding a pencil between them. Hold for 5 seconds.', sets: 3, reps: 10, trackingJoints: ['shoulder', 'elbow', 'hip'], cvThresholds: { high: 90, low: 45 } },
-      { id: 'ex-cv-006', videoId: 'ex-cv-006', title: 'Seated Cervical Chin Tucks', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/7rnlAVhAK-8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/7rnlAVhAK-8', duration: '1:40', category: 'Postural Correction', target: 'Cervical Spine, Neck Stabilizers', instructions: 'Sit upright with shoulders relaxed. Glide your chin straight back making a double chin without tilting head down. Hold 3-5 seconds.', sets: 2, reps: 10, trackingJoints: ['shoulder', 'elbow', 'hip'], cvThresholds: { high: 45, low: 15 } }
+      { id: 'ex-cv-001', videoId: 'ex-cv-001', title: 'Seated Active Shoulder Abduction', dateAssigned: '2026-11-16', thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8', duration: '2:00', category: 'Shoulder Mobility', target: 'Deltoids, Shoulder Joint', instructions: 'Sit up straight facing the camera. Raise either arm smoothly out to the side until your wrist reaches shoulder level or higher, then lower back down.', sets: 2, reps: 10 },
+      { id: 'ex-cv-002', videoId: 'ex-cv-002', title: 'Seated Elbow Flexion', dateAssigned: '2026-11-17', thumbnail: 'https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/Hs6FQNoI2TM', duration: '1:45', category: 'Elbow Mobility', target: 'Shoulder-Elbow-Wrist angle (flexion <= 85°, extension >= 125°)', instructions: 'Keep your upper arm steady at your side. Curl your hand up toward your shoulder (<= 85°), then extend smoothly back down (>= 125°).', sets: 3, reps: 12 },
+      { id: 'ex-cv-003', videoId: 'ex-cv-003', title: 'Seated Overhead Reach', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/QBm72rJ9pnA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/QBm72rJ9pnA', duration: '2:00', category: 'Shoulder Range of Motion', target: 'Overhead wrist elevation above shoulder level', instructions: 'Start with your hand at comfortable resting height. Reach smoothly upward past shoulder level, then lower back down with control.', sets: 3, reps: 10 },
+      { id: 'ex-cv-005', videoId: 'ex-cv-005', title: 'Seated Scapular Retraction', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/hJffqKmfnfA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/hJffqKmfnfA', duration: '2:15', category: 'Posture & Strengthening', target: 'Upper-body posture & shoulder alignment hold', instructions: 'Sit tall facing the camera. Gently squeeze your shoulder blades back and together while keeping shoulders relaxed, hold 2 seconds, then release.', sets: 3, reps: 10 },
+      { id: 'ex-cv-004', videoId: 'ex-cv-004', title: 'Shoulder Wall Crawls', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', duration: '2:10', category: 'Range of Motion', target: 'Controlled upward shoulder/wrist elevation', instructions: 'Sit or stand angled to the camera/wall. Walk or elevate your hand smoothly upward past shoulder height, then lower slowly back down.', sets: 3, reps: 8 },
+      { id: 'vid_8', videoId: 'vid_8', title: 'Shoulder External Rotation Drill', dateAssigned: '2026-11-18', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', duration: '1:50', category: 'Rotator Cuff Stabilization', target: 'Infraspinatus, Teres Minor, Rotator Cuff', instructions: 'Keep elbow pinned at 90 degrees against ribs, rotate forearm outward smoothly, then return cleanly.', sets: 3, reps: 10 }
     ],
     messages: [
-      { id: 'm1', sender: 'doctor', text: 'Hi Shirish, welcome to your upper-body physical therapy program. How are your shoulders and neck feeling today?', timestamp: '09:00 AM' },
-      { id: 'm2', sender: 'patient', text: 'Hi Dr. Vance, the neck stiffness is improving, and doing the upper body routines has been helping my posture a lot.', timestamp: '10:15 AM' },
-      { 
-        id: 'm3', 
-        sender: 'doctor', 
-        text: "Excellent progress Shirish! I've assigned your seated upper-body routine: Seated Active Shoulder Abduction, Elbow Flexion, and Overhead Reach. Follow the real-time AI biomechanics coach for rep tracking.", 
+      { id: 'm1', sender: 'doctor', text: 'Hi Shirish, welcome to your upper-body physical therapy program. How are your shoulders and elbows feeling today?', timestamp: '09:00 AM' },
+      { id: 'm2', sender: 'patient', text: 'Hi Dr. Vance, my shoulder mobility is improving, and doing the seated scapular retractions has been helping my posture a lot.', timestamp: '10:15 AM' },
+      {
+        id: 'm3',
+        sender: 'doctor',
+        text: "Excellent progress Shirish! I've assigned your upper-body routine starting with Seated Active Shoulder Abduction. Follow the real-time AI biomechanics coach for rep tracking.",
         youtubeId: 'F_e3U4-Hbr8',
         videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8',
         thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg',
         title: 'Seated Active Shoulder Abduction',
-        timestamp: '10:30 AM' 
+        timestamp: '10:30 AM'
       }
     ],
     progressData: [
@@ -39,22 +39,12 @@ const initialPatients = [
 ];
 
 const availableVideos = [
-  { id: 'vid_1', title: 'Quad Sets (Isometric Activation)', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/au62CidApd0/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/au62CidApd0', category: 'Knee & Quad Rehabilitation' },
-  { id: 'vid_2', title: 'Straight Leg Raises (SLR)', duration: '2:30', thumbnail: 'https://img.youtube.com/vi/Ka19yzAlIGY/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/Ka19yzAlIGY', category: 'Knee & Hip Strengthening' },
-  { id: 'vid_4', title: 'Supine Heel Slides on Mat', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/iMdH_G4N9nY/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/iMdH_G4N9nY', category: 'Post-Op Knee Flexion' },
-  { id: 'vid_5', title: 'Seated Knee Extension (Long Arc Quads)', duration: '2:20', thumbnail: 'https://img.youtube.com/vi/pOrc3zADC7k/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/pOrc3zADC7k', category: 'Lower Extremity Rehab' },
-  { id: 'vid_6', title: 'Ankle Pumps & Edema Drainage', duration: '1:30', thumbnail: 'https://img.youtube.com/vi/-twMbBmHwso/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/-twMbBmHwso', category: 'Circulatory & Ankle Recovery' },
-  { id: 'vid_8', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', category: 'Rotator Cuff Stabilization' },
   { id: 'ex-cv-001', title: 'Seated Active Shoulder Abduction', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8', category: 'Shoulder Mobility' },
-  { id: 'ex-cv-002', title: 'Seated Elbow Flexion', duration: '1:45', thumbnail: 'https://img.youtube.com/vi/20xvAsCfuW8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/20xvAsCfuW8', category: 'Elbow Mobility' },
-  { id: 'ex-cv-003', title: 'Seated Overhead Reach', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/zyS6eK6J_Hc/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/zyS6eK6J_Hc', category: 'Shoulder Range of Motion' },
+  { id: 'ex-cv-002', title: 'Seated Elbow Flexion', duration: '1:45', thumbnail: 'https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/Hs6FQNoI2TM', category: 'Elbow Mobility' },
+  { id: 'ex-cv-003', title: 'Seated Overhead Reach', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/QBm72rJ9pnA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/QBm72rJ9pnA', category: 'Shoulder Range of Motion' },
+  { id: 'ex-cv-005', title: 'Seated Scapular Retraction', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/hJffqKmfnfA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/hJffqKmfnfA', category: 'Posture & Strengthening' },
   { id: 'ex-cv-004', title: 'Shoulder Wall Crawls', duration: '2:10', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', category: 'Range of Motion' },
-  { id: 'ex-cv-005', title: 'Standing Scapular Retractions', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/UHlhyti-RBQ/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/UHlhyti-RBQ', category: 'Strengthening & Posture' },
-  { id: 'ex-cv-006', title: 'Seated Cervical Chin Tucks', duration: '1:40', thumbnail: 'https://img.youtube.com/vi/7rnlAVhAK-8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/7rnlAVhAK-8', category: 'Postural Correction' },
-  { id: 'ex-001', title: 'Shoulder Wall Crawls', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/kuJjYd-rdww', category: 'Range of Motion' },
-  { id: 'ex-002', title: 'Shoulder Pendulums', duration: '1:45', thumbnail: 'https://img.youtube.com/vi/5qzbtlX_A4k/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/5qzbtlX_A4k', category: 'Joint Mobility' },
-  { id: 'ex-003', title: 'Standing Scapular Retractions', duration: '1:30', thumbnail: 'https://img.youtube.com/vi/UHlhyti-RBQ/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/UHlhyti-RBQ', category: 'Strengthening' },
-  { id: 'ex-004', title: 'Seated Chin Tucks', duration: '1:15', thumbnail: 'https://img.youtube.com/vi/7rnlAVhAK-8/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/7rnlAVhAK-8', category: 'Postural Correction' }
+  { id: 'vid_8', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', category: 'Rotator Cuff Stabilization' }
 ];
 
 const initialNotifications = [

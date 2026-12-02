@@ -4,97 +4,97 @@ export const patientExercises = [
     title: "Seated Active Shoulder Abduction",
     category: "Shoulder Mobility",
     target: "Deltoids, Shoulder Joint",
-    instructions: "Sit up straight facing the camera. Keep your arms straight and slowly raise both arms out to your sides until they are parallel to the floor, then lower them.",
+    instructions: "Sit up straight facing the camera. Raise either arm smoothly out to the side until your wrist reaches shoulder level or higher, then lower back down.",
     sets: 2,
     reps: 10,
-    youtubeId: "F_e3U4-Hbr8", // Anticipate Wellness PT (Active Shoulder Abduction)
+    youtubeId: "F_e3U4-Hbr8",
     videoUrl: "https://www.youtube.com/embed/F_e3U4-Hbr8",
     thumbnail: "https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg",
     duration: "2:00",
     completionCount: 0,
-    trackingJoints: ["hip", "shoulder", "elbow"],
-    cvThresholds: { high: 80, low: 30 }
+    trackingJoints: ["shoulder", "elbow", "wrist"],
+    cvThresholds: { upWristRelShoulderY: 0.05, downWristRelShoulderY: 0.22 }
   },
   {
     id: "ex-cv-002",
     title: "Seated Elbow Flexion",
     category: "Elbow Mobility",
-    target: "Biceps, Elbow Joint",
-    instructions: "Keep your elbows pinned to your ribs. Bend your elbows to bring your hands up toward your shoulders, then extend them fully downward.",
+    target: "Shoulder-Elbow-Wrist angle (flexion <= 85°, extension >= 125°)",
+    instructions: "Keep your upper arm steady at your side. Curl your hand up toward your shoulder (<= 85°), then extend smoothly back down (>= 125°).",
     sets: 3,
     reps: 12,
-    youtubeId: "20xvAsCfuW8", // Verified Nemours KidsHealth PT AROM demonstration
-    videoUrl: "https://www.youtube.com/embed/20xvAsCfuW8",
-    thumbnail: "https://img.youtube.com/vi/20xvAsCfuW8/hqdefault.jpg",
+    youtubeId: "Hs6FQNoI2TM",
+    videoUrl: "https://www.youtube.com/embed/Hs6FQNoI2TM",
+    thumbnail: "https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg",
     duration: "1:45",
     completionCount: 0,
     trackingJoints: ["shoulder", "elbow", "wrist"],
-    cvThresholds: { high: 50, low: 150 }, // Flexion makes the angle smaller
+    cvThresholds: { high: 85, low: 125 },
     invertLogic: true
   },
   {
     id: "ex-cv-003",
     title: "Seated Overhead Reach",
     category: "Shoulder Range of Motion",
-    target: "Shoulders, Upper Back",
-    instructions: "Start with your hands near your shoulders. Press both hands straight up toward the ceiling as high as you comfortably can, then lower them.",
-    sets: 2,
+    target: "Overhead wrist elevation above shoulder level",
+    instructions: "Start with your hand at comfortable resting height. Reach smoothly upward past shoulder level, then lower back down with control.",
+    sets: 3,
     reps: 10,
-    youtubeId: "zyS6eK6J_Hc", // Verified Ask Doctor Jo Shoulder Range of Motion & Overhead Reach
-    videoUrl: "https://www.youtube.com/embed/zyS6eK6J_Hc",
-    thumbnail: "https://img.youtube.com/vi/zyS6eK6J_Hc/hqdefault.jpg",
+    youtubeId: "QBm72rJ9pnA",
+    videoUrl: "https://www.youtube.com/embed/QBm72rJ9pnA",
+    thumbnail: "https://img.youtube.com/vi/QBm72rJ9pnA/hqdefault.jpg",
     duration: "2:00",
     completionCount: 0,
     trackingJoints: ["shoulder", "elbow", "wrist"],
-    cvThresholds: { high: 160, low: 90 }
-  },
-  {
-    id: "ex-cv-004",
-    title: "Shoulder Wall Crawls",
-    category: "Range of Motion",
-    target: "Shoulder Joint, Rotator Cuff",
-    instructions: "Stand facing a wall. Use your fingers to slowly crawl your hand up the wall into a mild stretch, then slowly crawl back down.",
-    sets: 3,
-    reps: 8,
-    youtubeId: "kuJjYd-rdww", // Verified TSAOG Orthopaedics Wall Crawl
-    videoUrl: "https://www.youtube.com/embed/kuJjYd-rdww",
-    thumbnail: "https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg",
-    duration: "2:10",
-    completionCount: 0,
-    trackingJoints: ["shoulder", "elbow", "wrist"],
-    cvThresholds: { high: 140, low: 70 }
+    cvThresholds: { upWristRelShoulderY: 0.05, downWristRelShoulderY: 0.22 }
   },
   {
     id: "ex-cv-005",
-    title: "Standing Scapular Retractions",
-    category: "Strengthening & Posture",
-    target: "Rhomboids, Middle Trapezius",
-    instructions: "Stand tall and squeeze your shoulder blades firmly together as if holding a pencil between them. Hold for 5 seconds.",
+    title: "Seated Scapular Retraction",
+    category: "Posture & Strengthening",
+    target: "Upper-body posture & shoulder alignment hold",
+    instructions: "Sit tall facing the camera. Gently squeeze your shoulder blades back and together while keeping shoulders relaxed, hold 2 seconds, then release.",
     sets: 3,
     reps: 10,
-    youtubeId: "UHlhyti-RBQ", // Verified Wellen Scapular Retraction Drill
-    videoUrl: "https://www.youtube.com/embed/UHlhyti-RBQ",
-    thumbnail: "https://img.youtube.com/vi/UHlhyti-RBQ/hqdefault.jpg",
+    youtubeId: "hJffqKmfnfA",
+    videoUrl: "https://www.youtube.com/embed/hJffqKmfnfA",
+    thumbnail: "https://img.youtube.com/vi/hJffqKmfnfA/hqdefault.jpg",
     duration: "2:15",
     completionCount: 0,
     trackingJoints: ["shoulder", "elbow", "hip"],
     cvThresholds: { high: 90, low: 45 }
   },
   {
-    id: "ex-cv-006",
-    title: "Seated Cervical Chin Tucks",
-    category: "Postural Correction",
-    target: "Cervical Spine, Neck Stabilizers",
-    instructions: "Sit upright with shoulders relaxed. Glide your chin straight back making a double chin without tilting head down. Hold 3-5 seconds.",
-    sets: 2,
-    reps: 10,
-    youtubeId: "7rnlAVhAK-8", // Verified Ask Doctor Jo Sitting Chin Tucks
-    videoUrl: "https://www.youtube.com/embed/7rnlAVhAK-8",
-    thumbnail: "https://img.youtube.com/vi/7rnlAVhAK-8/hqdefault.jpg",
-    duration: "1:40",
+    id: "ex-cv-004",
+    title: "Shoulder Wall Crawls",
+    category: "Range of Motion",
+    target: "Controlled upward shoulder/wrist elevation",
+    instructions: "Sit or stand angled to the camera/wall. Walk or elevate your hand smoothly upward past shoulder height, then lower slowly back down.",
+    sets: 3,
+    reps: 8,
+    youtubeId: "kuJjYd-rdww",
+    videoUrl: "https://www.youtube.com/embed/kuJjYd-rdww",
+    thumbnail: "https://img.youtube.com/vi/kuJjYd-rdww/hqdefault.jpg",
+    duration: "2:10",
     completionCount: 0,
-    trackingJoints: ["shoulder", "elbow", "hip"],
-    cvThresholds: { high: 45, low: 15 }
+    trackingJoints: ["shoulder", "elbow", "wrist"],
+    cvThresholds: { upWristRelShoulderY: 0.05, downWristRelShoulderY: 0.22 }
+  },
+  {
+    id: "vid_8",
+    title: "Shoulder External Rotation Drill",
+    category: "Rotator Cuff Stabilization",
+    target: "Infraspinatus, Teres Minor, Rotator Cuff",
+    instructions: "Keep elbow pinned at 90 degrees against ribs, rotate forearm outward smoothly, then return cleanly.",
+    sets: 3,
+    reps: 10,
+    youtubeId: "MD-ddObx9QA",
+    videoUrl: "https://www.youtube.com/embed/MD-ddObx9QA",
+    thumbnail: "https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg",
+    duration: "1:50",
+    completionCount: 0,
+    trackingJoints: ["shoulder", "elbow", "wrist"],
+    cvThresholds: { high: 50, low: 25 }
   }
 ];
 
@@ -102,57 +102,124 @@ export const initialPatients = [
   {
     id: 'p1',
     name: 'Shirish Poudel',
-    condition: 'Upper Body & Cervical Physical Therapy Rehab',
+    condition: 'Upper-Body Shoulder & Elbow Tele-Rehab',
     adherenceScore: 92,
     assignedDoctor: 'Dr. Alex Vance, PT, DPT, PhD',
     assignedDoctorId: 'doc_1',
     medicalReport: {
       fileName: 'Clinical_Prescription_Summary_Poudel_Shirish.pdf',
       fileSize: '2.8 MB',
-      notes: 'Post-acute cervical and glenohumeral rehabilitation protocol. Prescribed gentle range of motion, scapular stabilization, and postural correction under Dr. Alex Vance.'
+      notes: 'Upper-body glenohumeral, elbow mobility, and scapular stabilization protocol optimized for webcam-guided tele-rehabilitation under Dr. Alex Vance.'
     },
     activeVideos: [...patientExercises],
     messages: [
-      { id: 'm1', sender: 'doctor', text: 'Hi Shirish, welcome to your upper-body physical therapy program. How are your shoulders and neck feeling today?', timestamp: '09:00 AM' },
-      { id: 'm2', sender: 'patient', text: 'Hi Dr. Vance, the neck stiffness is improving, and doing the chin tucks and scapular retractions has been helping my posture a lot.', timestamp: '10:15 AM' },
-      { 
-        id: 'm3', 
-        sender: 'doctor', 
-        text: "Excellent progress Shirish! I've assigned your seated upper-body routine: Seated Active Shoulder Abduction, Elbow Flexion, and Overhead Reach. Follow the real-time AI biomechanics coach for rep tracking.", 
+      { id: 'm1', sender: 'doctor', text: 'Hi Shirish, welcome to your upper-body tele-rehab program. How are your shoulders and elbows feeling today?', timestamp: '09:00 AM' },
+      { id: 'm2', sender: 'patient', text: 'Hi Dr. Vance, my shoulder mobility is improving and doing the seated scapular retractions has helped my posture.', timestamp: '10:15 AM' },
+      {
+        id: 'm3',
+        sender: 'doctor',
+        text: "Great progress Shirish! I've updated your upper-body routine starting with Seated Active Shoulder Abduction. Follow the video guide and real-time AI biomechanics coach.",
         youtubeId: 'F_e3U4-Hbr8',
         videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8',
         thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg',
         title: 'Seated Active Shoulder Abduction',
-        timestamp: '10:30 AM' 
+        timestamp: '10:30 AM'
       }
     ],
     consistencyStreak: 14,
     progressData: [
-      { day: 'Mon', score: 78, date: 'Nov 12', completedExercises: 5 },
-      { day: 'Tue', score: 82, date: 'Nov 13', completedExercises: 5 },
+      { day: 'Mon', score: 78, date: 'Nov 12', completedExercises: 4 },
+      { day: 'Tue', score: 82, date: 'Nov 13', completedExercises: 4 },
       { day: 'Wed', score: 85, date: 'Nov 14', completedExercises: 5 },
-      { day: 'Thu', score: 88, date: 'Nov 15', completedExercises: 6 },
-      { day: 'Fri', score: 90, date: 'Nov 16', completedExercises: 6 },
-      { day: 'Sat', score: 94, date: 'Nov 17', completedExercises: 6 },
-      { day: 'Sun', score: 92, date: 'Nov 18 (Today)', completedExercises: 6 }
+      { day: 'Thu', score: 88, date: 'Nov 15', completedExercises: 5 },
+      { day: 'Fri', score: 90, date: 'Nov 16', completedExercises: 5 },
+      { day: 'Sat', score: 94, date: 'Nov 17', completedExercises: 5 },
+      { day: 'Sun', score: 92, date: 'Nov 18 (Today)', completedExercises: 5 }
     ],
     recoveryTimeline: [
-      { phase: 'Phase 1: Cervical & Scapular Acute Protection', date: 'Oct 28', status: 'Completed', detail: 'Gentle passive range of motion, posture alignment, and edema relief.' },
-      { phase: 'Phase 2: Scapulothoracic & Glenohumeral Mobility', date: 'Nov 04', status: 'Completed', detail: 'Shoulder wall crawls, active elevation, and seated cervical retractions.' },
-      { phase: 'Phase 3: Active AI-Monitored Strengthening', date: 'Nov 12', status: 'In Progress', detail: 'Scapular retractions and postural chin tucks with real-time pose tracking.' },
-      { phase: 'Phase 4: Functional Postural Resilience', date: 'Nov 24', status: 'Upcoming', detail: 'Full multi-planar upper-body kinetic chain integration and work ergonomic loading.' }
+      { phase: 'Phase 1: Shoulder & Scapular Activation', date: 'Oct 28', status: 'Completed', detail: 'Gentle upper-body range of motion and postural alignment.' },
+      { phase: 'Phase 2: Scapulothoracic & Elbow Mobility', date: 'Nov 04', status: 'Completed', detail: 'Seated shoulder abduction, elbow flexion, and wall crawls.' },
+      { phase: 'Phase 3: Active AI-Monitored Upper-Body ROM', date: 'Nov 12', status: 'In Progress', detail: 'Overhead reaches and scapular retractions with real-time pose tracking.' },
+      { phase: 'Phase 4: Functional Upper-Body Endurance', date: 'Nov 24', status: 'Upcoming', detail: 'Controlled multi-planar shoulder & arm coordination.' }
     ]
   }
 ];
 
-export const availableVideos = [
-  ...patientExercises.map((e) => ({
-    ...e
-  })),
-  { id: 'vid_1', title: 'Quad Sets (Isometric Activation)', duration: '2:15', thumbnail: 'https://img.youtube.com/vi/au62CidApd0/hqdefault.jpg', youtubeId: 'au62CidApd0', videoUrl: 'https://www.youtube.com/embed/au62CidApd0', category: 'Knee & Quad Rehabilitation', sets: 3, reps: 10, instructions: 'Tighten thigh muscles, press knee flat into surface and hold 5 seconds.' },
-  { id: 'vid_2', title: 'Straight Leg Raises (SLR)', duration: '2:30', thumbnail: 'https://img.youtube.com/vi/Ka19yzAlIGY/hqdefault.jpg', youtubeId: 'Ka19yzAlIGY', videoUrl: 'https://www.youtube.com/embed/Ka19yzAlIGY', category: 'Knee & Hip Strengthening', sets: 3, reps: 10, instructions: 'Keep knee locked straight, lift leg 8-12 inches off floor, hold briefly, and lower slowly.' },
-  { id: 'vid_4', title: 'Supine Heel Slides on Mat', duration: '2:00', thumbnail: 'https://img.youtube.com/vi/iMdH_G4N9nY/hqdefault.jpg', youtubeId: 'iMdH_G4N9nY', videoUrl: 'https://www.youtube.com/embed/iMdH_G4N9nY', category: 'Post-Op Knee Flexion', sets: 3, reps: 10, instructions: 'Controlled knee flexion. Slide heel backward smoothly toward hip without sharp pain.' },
-  { id: 'vid_5', title: 'Seated Knee Extension (Long Arc Quads)', duration: '2:20', thumbnail: 'https://img.youtube.com/vi/pOrc3zADC7k/hqdefault.jpg', youtubeId: 'pOrc3zADC7k', videoUrl: 'https://www.youtube.com/embed/pOrc3zADC7k', category: 'Lower Extremity Rehab', sets: 3, reps: 12, instructions: 'Straighten knee fully while seated, hold for 2 seconds at the top, then lower.' },
-  { id: 'vid_6', title: 'Ankle Pumps & Edema Drainage', duration: '1:30', thumbnail: 'https://img.youtube.com/vi/-twMbBmHwso/hqdefault.jpg', youtubeId: '-twMbBmHwso', videoUrl: 'https://www.youtube.com/embed/-twMbBmHwso', category: 'Circulatory & Ankle Recovery', sets: 3, reps: 20, instructions: 'Point toes down away from you, then pull toes upward toward shin rhythmically.' },
-  { id: 'vid_8', title: 'Shoulder External Rotation Drill', duration: '1:50', thumbnail: 'https://img.youtube.com/vi/MD-ddObx9QA/hqdefault.jpg', youtubeId: 'MD-ddObx9QA', videoUrl: 'https://www.youtube.com/embed/MD-ddObx9QA', category: 'Rotator Cuff Stabilization', sets: 3, reps: 10, instructions: 'Keep elbow pinned at 90 degrees against ribs, rotate forearm outward smoothly.' }
-];
+export const availableVideos = patientExercises.map((e) => ({ ...e }));
+
+export const DEPRECATED_EXERCISE_IDS = new Set([
+  'vid_1',
+  'vid_2',
+  'vid_4',
+  'vid_5',
+  'vid_6',
+  'ex-cv-006',
+]);
+
+/**
+ * Normalize a patient's assigned exercises list while preserving custom YouTube-prescribed exercises.
+ */
+export function normalizeAssignedExercises(rawList, fallbackList = patientExercises) {
+  const list = Array.isArray(rawList) && rawList.length > 0 ? rawList : fallbackList;
+  const mapped = list
+    .map((v) => {
+      if (!v) return null;
+      if (DEPRECATED_EXERCISE_IDS.has(v.id) || DEPRECATED_EXERCISE_IDS.has(v.videoId)) {
+        return null;
+      }
+
+      const cvDef = patientExercises.find(
+        (e) =>
+          e.id === v.id ||
+          e.id === v.videoId ||
+          e.title.toLowerCase() === (v.title || '').toLowerCase()
+      );
+
+      let youtubeId = v.youtubeId || cvDef?.youtubeId || '';
+      const rawUrl = v.videoUrl || cvDef?.videoUrl || '';
+      if (!youtubeId && rawUrl) {
+        const match = rawUrl.match(/(?:embed\/|v=|vi\/|youtu\.be\/|\/v\/)([\w-]{11})/);
+        if (match) youtubeId = match[1];
+      }
+
+      if (cvDef) {
+        return {
+          ...v,
+          ...cvDef,
+          id: v.id || cvDef.id,
+          sets: Number(v.sets) || cvDef.sets,
+          reps: Number(v.reps) || cvDef.reps,
+          notes: v.notes || cvDef.instructions,
+          ...(v.trackingPreset ? { trackingPreset: v.trackingPreset } : {}),
+          ...(v.configId ? { configId: v.configId } : {}),
+        };
+      }
+
+      // Preserve custom YouTube-prescribed exercise intact
+      const embedUrl = resolveYouTubeEmbedUrl({ ...v, youtubeId, videoUrl: rawUrl }) || rawUrl;
+      return {
+        ...v,
+        youtubeId,
+        videoUrl: embedUrl,
+        thumbnail:
+          v.thumbnail ||
+          (youtubeId ? `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg` : ''),
+        sets: Number(v.sets) || 3,
+        reps: Number(v.reps) || 10,
+      };
+    })
+    .filter(Boolean);
+
+  return mapped.length > 0 ? mapped : fallbackList;
+}
+
+export function resolveYouTubeEmbedUrl(video) {
+  if (!video) return '';
+  if (typeof video.videoUrl === 'string' && video.videoUrl.includes('youtube.com/embed/')) {
+    return video.videoUrl.split('?')[0];
+  }
+  if (video.youtubeId) {
+    return `https://www.youtube.com/embed/${video.youtubeId}`;
+  }
+  return '';
+}

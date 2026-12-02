@@ -20,6 +20,7 @@ import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 
 export default function PatientWorkspace({ 
   patient, 
+  patients = [],
   onSendMessage, 
   onAssignVideo, 
   onUpdatePatient,
@@ -294,6 +295,7 @@ export default function PatientWorkspace({
             }`}>
               <VideoAssignment 
                 patient={patient}
+                patients={patients}
                 onAssignVideo={onAssignVideo}
                 onToggleCollapse={() => setWorkspaceMode('chat')}
                 isExpanded={workspaceMode === 'plan'}
