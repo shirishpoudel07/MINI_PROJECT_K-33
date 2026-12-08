@@ -255,7 +255,6 @@ function App() {
 
               return {
                 ...serverPat,
-                pin: serverPat.pin || localPat.pin || '1234',
                 condition: serverPat.condition || localPat.condition,
                 // Keep Shirish demo working with his videos; for all other patients preserve strict per-patient list (including [])
                 activeVideos: isShirishDemo
@@ -264,7 +263,8 @@ function App() {
                 messages: [...(serverPat.messages || []), ...localExtraMsgs],
                 assignedDoctor: serverPat.assignedDoctor || localPat.assignedDoctor,
                 assignedDoctorId: serverPat.assignedDoctorId || localPat.assignedDoctorId,
-                medicalReport: serverPat.medicalReport || localPat.medicalReport
+                medicalReport: serverPat.medicalReport || localPat.medicalReport,
+                pin: serverPat.pin || localPat.pin || '1234'
               };
             });
           });
@@ -413,6 +413,7 @@ function App() {
     );
     const cleanPatient = {
       ...newPatient,
+      pin: (newPatient.pin || '1234').trim(),
       assignedDoctorId: newPatient.assignedDoctorId || matchedDoc?.id || null,
       activeVideos: isolatedVideos,
     };
@@ -479,7 +480,7 @@ function App() {
     handleSelectDoctor(doctorProfile);
   };
 
-  const handleOnboardDoctor = (newDoctor) => {
+  const handleOnboardDoctorToRoster = (newDoctor) => {
     const doctorWithTime = {
       ...newDoctor,
       id: newDoctor.id || `doc_${Date.now()}`,
@@ -492,22 +493,7 @@ function App() {
       } catch { }
       return updated;
     });
-  };
-
-  const handleRegisterDoctor = (newDoctor) => {
-    const doctorWithTime = {
-      ...newDoctor,
-      id: newDoctor.id || `doc_${Date.now()}`,
-      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-    setVerifiedDoctors(prev => {
-      const updated = [doctorWithTime, ...prev.filter(d => d.id !== doctorWithTime.id)];
-      try {
-        localStorage.setItem('virtuheal_doctors', JSON.stringify(updated));
-      } catch { }
-      return updated;
-    });
-    handleSelectDoctor(doctorWithTime);
+    return doctorWithTime;
   };
 
   const handleUpdatePatient = (updatedOrFn) => {
@@ -773,13 +759,7 @@ function App() {
             setAuthRole('doctor');
             setCurrentView(targetView || 'patients');
           }}
-          onDoctorRegister={(newDoctor) => {
-            handleRegisterDoctor(newDoctor);
-            handleDoctorLoginSuccess(newDoctor);
-            setAuthRole('doctor');
-            setCurrentView('dashboard');
-          }}
-          onOnboardDoctor={handleOnboardDoctor}
+          onDoctorRegister={handleOnboardDoctorToRoster}
           onNavigateEnvironment={handleNavigateEnvironment}
           isBackendConnected={isBackendConnected}
         />

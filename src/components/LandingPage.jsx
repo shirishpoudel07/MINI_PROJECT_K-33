@@ -25,7 +25,7 @@ import {
   Home
 } from 'lucide-react';
 import { createPatient } from '../api/client';
-import HospitalStaffPortal from './HospitalStaffPortal';
+import HospitalStaffPortalModal from './HospitalStaffPortalModal';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -35,7 +35,7 @@ export default function LandingPage({
   onPatientLogin,
   onPatientRegister,
   onDoctorLogin,
-  onOnboardDoctor,
+  onDoctorRegister,
   isBackendConnected = false
 }) {
   // Mobile Navigation Drawer
@@ -94,10 +94,10 @@ export default function LandingPage({
     };
   }, []);
 
-  // Sub-tabs for Patient: 'signin' | 'register'
+  // Sub-tabs for Patient Portal: 'signin' | 'register'
   const [patientTab, setPatientTab] = useState('signin');
 
-  // Dedicated Hospital Staff & Admin Portal Modal / /staff route
+  // Dedicated Hospital Staff & Admin Portal Modal (and /staff route sync)
   const [isStaffPortalOpen, setIsStaffPortalOpen] = useState(() => {
     try {
       return typeof window !== 'undefined' && window.location.pathname === '/staff';
@@ -108,13 +108,16 @@ export default function LandingPage({
 
   useEffect(() => {
     const handlePopState = () => {
-      setIsStaffPortalOpen(window.location.pathname === '/staff');
+      try {
+        setIsStaffPortalOpen(window.location.pathname === '/staff');
+      } catch { }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   const openStaffPortal = () => {
+    setMobileMenuOpen(false);
     setIsStaffPortalOpen(true);
     try {
       if (window.location.pathname !== '/staff') {
@@ -127,12 +130,12 @@ export default function LandingPage({
     setIsStaffPortalOpen(false);
     try {
       if (window.location.pathname === '/staff') {
-        window.history.pushState({}, '', '/');
+        window.history.replaceState(null, '', '/');
       }
     } catch { }
   };
 
-  // Ref for smooth scrolling to Patient Access Hub
+  // Ref for smooth scrolling to Patient Entry Hub
   const entryHubRef = useRef(null);
 
   // Patient Card: Sign In Form State
@@ -146,16 +149,16 @@ export default function LandingPage({
   const [patCondition, setPatCondition] = useState('ACL Reconstruction');
   const [patPain, setPatPain] = useState(4);
   const [patDoctor, setPatDoctor] = useState(verifiedDoctors[0]?.name || 'Dr. Alex Vance, PT, DPT, PhD');
-  const [patRegPin, setPatRegPin] = useState('');
+  const [patRegPin, setPatRegPin] = useState('1234');
   const [patUploadedFile, setPatUploadedFile] = useState(null);
   const [patNotes, setPatNotes] = useState('MRI Scan: Full thickness tear of anterior cruciate ligament with mild bone contusion. Cleared for Phase II active-assisted physical therapy.');
   const [patError, setPatError] = useState('');
   const [isPatSubmitting, setIsPatSubmitting] = useState(false);
 
-  // Derive active doctor selection from live roster (updates immediately when new doctors are onboarded)
-  const effectivePatDoctor = verifiedDoctors.some(d => d.name === patDoctor)
+  // Derive selected doctor from live hospital roster without triggering effect setState
+  const effectivePatDoctor = (patDoctor && verifiedDoctors.some(d => d.name === patDoctor))
     ? patDoctor
-    : (verifiedDoctors[0]?.name || patDoctor);
+    : (verifiedDoctors[0]?.name || 'Dr. Alex Vance, PT, DPT, PhD');
 
   // Contact Form State
   const [contactName, setContactName] = useState('');
@@ -173,8 +176,8 @@ export default function LandingPage({
     }
   };
 
-  // Scroll to Patient Access Hub with specific tab pre-selected ('signin' | 'register')
-  const navigateToPortal = (tab = 'signin') => {
+  // Scroll to Patient Portal with specific tab pre-selected ('signin' | 'register')
+  const navigateToPatientPortal = (tab = 'signin') => {
     setPatientTab(tab);
     setMobileMenuOpen(false);
     if (entryHubRef.current) {
@@ -209,9 +212,9 @@ export default function LandingPage({
     }
 
     const enteredPin = patLoginPin.trim();
-    const expectedPin = String(matched.pin || '1234').trim();
+    const expectedPin = (matched.pin || '1234').trim();
     if (!enteredPin || enteredPin !== expectedPin) {
-      setPatLoginError('Incorrect patient PIN code. Please enter your 4-digit PIN (Demo PIN for Shirish: 1234).');
+      setPatLoginError('Incorrect Patient PIN. Please verify your PIN (default demo PIN is 1234).');
       return;
     }
 
@@ -232,8 +235,8 @@ export default function LandingPage({
       return;
     }
     const cleanPin = patRegPin.trim();
-    if (cleanPin && cleanPin.length < 4) {
-      setPatError('Please set a Login PIN with at least 4 digits/characters.');
+    if (!cleanPin || cleanPin.length < 4) {
+      setPatError('Please set a Patient Login PIN of at least 4 characters.');
       return;
     }
 
@@ -263,7 +266,7 @@ export default function LandingPage({
     const payload = {
       id: patientId,
       name: patName.trim(),
-      pin: cleanPin || '1234',
+      pin: cleanPin,
       condition: patCondition.trim(),
       assignedDoctor: effectivePatDoctor,
       assignedDoctorId: matchedDoctor?.id || null,
@@ -297,7 +300,7 @@ export default function LandingPage({
       const mergedPatient = {
         ...payload,
         ...(serverPatient?.id ? serverPatient : {}),
-        pin: serverPatient?.pin || payload.pin,
+        pin: cleanPin,
         assignedDoctor: serverPatient?.assignedDoctor || payload.assignedDoctor,
         medicalReport: (serverPatient?.medicalReport && typeof serverPatient.medicalReport === 'object')
           ? serverPatient.medicalReport
@@ -444,7 +447,7 @@ export default function LandingPage({
           <div className="hidden sm:flex items-center gap-2">
             <button
               type="button"
-              onClick={() => navigateToPortal('signin')}
+              onClick={() => navigateToPatientPortal('signin')}
               className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:text-slate-900 bg-white/90 hover:bg-white border border-slate-200 hover:border-sky-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
               title="Patient Login"
             >
@@ -454,13 +457,11 @@ export default function LandingPage({
 
             <button
               type="button"
-              onClick={() => navigateToPortal('register')}
+              onClick={() => navigateToPatientPortal('register')}
               className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 shadow-md shadow-sky-600/25 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
-              title="Patient Registration"
             >
               <UserPlus size={13} />
               <span>Patient Registration</span>
-              <ArrowRight size={13} />
             </button>
           </div>
 
@@ -535,9 +536,9 @@ export default function LandingPage({
               <button
                 type="button"
                 onClick={() => {
-                  navigateToPortal('signin');
+                  navigateToPatientPortal('signin');
                 }}
-                className="py-2.5 px-3 rounded-xl bg-white hover:bg-sky-50 text-sky-800 border border-sky-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                className="py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 border border-sky-500/30 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
               >
                 <KeyRound size={13} />
                 <span>Patient Login</span>
@@ -545,12 +546,12 @@ export default function LandingPage({
               <button
                 type="button"
                 onClick={() => {
-                  navigateToPortal('register');
+                  navigateToPatientPortal('register');
                 }}
                 className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
               >
                 <UserPlus size={13} />
-                <span>Register</span>
+                <span>Patient Registration</span>
               </button>
             </div>
           </div>
@@ -590,7 +591,7 @@ export default function LandingPage({
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => navigateToPortal('signin')}
+                onClick={() => navigateToPatientPortal('signin')}
                 className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-bold text-xs sm:text-sm shadow-md shadow-sky-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-98"
                 id="hero-start-cta"
               >
@@ -601,7 +602,7 @@ export default function LandingPage({
 
               <button
                 type="button"
-                onClick={() => navigateToPortal('register')}
+                onClick={() => navigateToPatientPortal('register')}
                 className="w-full sm:w-auto px-5 py-3 rounded-xl bg-white/95 hover:bg-white text-slate-800 border border-sky-900/15 hover:border-sky-500/40 font-bold text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-98"
                 id="hero-register-cta"
               >
@@ -639,7 +640,7 @@ export default function LandingPage({
         </section>
 
         {/* ============================================================== */}
-        {/* 3. PATIENT ACCESS HUB (#portals)                               */}
+        {/* 3. PATIENT ACCESS HUB (#portals / #login)                      */}
         {/* ============================================================== */}
         <section 
           id="portals" 
@@ -651,19 +652,19 @@ export default function LandingPage({
             {/* Section Header */}
             <div className="text-center max-w-2xl mx-auto space-y-3">
               <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-sky-500/15 text-sky-800 border border-sky-500/30">
-                Hospital Patient Portal
+                Patient Access Portal
               </span>
               <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-                Access Your Home Rehabilitation Plan
+                Start or Continue Your Guided Recovery
               </h2>
               <p className="text-slate-600 text-xs sm:text-sm leading-relaxed">
-                Sign in with your Patient ID or full name and PIN, or register as a new patient and select your attending hospital doctor.
+                Sign in with your Patient ID/Name and PIN to access your prescribed exercises, or register as a new patient and select your attending hospital doctor.
               </p>
             </div>
 
             {/* PATIENT RECOVERY PORTAL CARD */}
             <div className="max-w-2xl mx-auto w-full transition-all duration-300">
-              <div className="relative rounded-3xl border transition-all duration-300 p-6 sm:p-8 flex flex-col shadow-2xl overflow-hidden bg-gradient-to-b from-white via-sky-50/30 to-white border-sky-500/80 ring-4 ring-sky-500/15 shadow-sky-950/10 animate-fade-in">
+                <div className="relative rounded-3xl border transition-all duration-300 p-6 sm:p-8 flex flex-col shadow-2xl overflow-hidden bg-gradient-to-b from-white via-sky-50/30 to-white border-sky-500/80 ring-4 ring-sky-500/15 shadow-sky-950/10 animate-fade-in">
                 {/* Subtle Ambient Glow */}
                 <div className="absolute -top-16 -right-16 w-48 h-48 bg-sky-400/15 rounded-full blur-2xl pointer-events-none" />
                 
@@ -680,7 +681,7 @@ export default function LandingPage({
                           Recovery Suite
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">Personalized guided exercises &amp; AI posture coaching</p>
+                      <p className="text-xs text-slate-500 mt-0.5">Hospital-supervised home tele-rehabilitation portal</p>
                     </div>
                   </div>
                 </div>
@@ -857,7 +858,7 @@ export default function LandingPage({
                       />
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="text-[11px] font-bold text-slate-700 block mb-1">Select Your Doctor</label>
                         <select
@@ -872,13 +873,16 @@ export default function LandingPage({
                       </div>
 
                       <div>
-                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Set Login PIN *</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[11px] font-bold text-slate-700">Set Login PIN</label>
+                          <span className="text-[10px] text-slate-400">4–6 digits</span>
+                        </div>
                         <input
                           type="password"
-                          maxLength={8}
+                          maxLength={6}
                           value={patRegPin}
                           onChange={(e) => setPatRegPin(e.target.value)}
-                          placeholder="e.g., 1234 (min 4 chars)"
+                          placeholder="e.g. 1234"
                           className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono tracking-widest focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
                           required
                         />
@@ -923,7 +927,7 @@ export default function LandingPage({
                   </form>
                 )}
 
-              </div>
+                </div>
 
           </div>
 
@@ -1360,18 +1364,17 @@ export default function LandingPage({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-5 sm:gap-6 text-xs font-semibold">
+            <div className="flex flex-wrap items-center justify-center gap-6 text-xs font-semibold">
               <button type="button" onClick={() => scrollToSection('hero')} className="hover:text-slate-900 transition-colors cursor-pointer">Home</button>
               <button type="button" onClick={() => scrollToSection('about')} className="hover:text-slate-900 transition-colors cursor-pointer">About</button>
               <button type="button" onClick={() => scrollToSection('mission')} className="hover:text-slate-900 transition-colors cursor-pointer">Mission</button>
               <button type="button" onClick={() => scrollToSection('activities')} className="hover:text-slate-900 transition-colors cursor-pointer">Activities</button>
               <button type="button" onClick={() => scrollToSection('contact')} className="hover:text-slate-900 transition-colors cursor-pointer">Contact</button>
-              <button type="button" onClick={() => navigateToPortal('signin')} className="text-sky-700 hover:text-sky-800 font-bold cursor-pointer">Patient Portal</button>
+              <button type="button" onClick={() => navigateToPatientPortal('signin')} className="text-sky-700 hover:text-sky-800 font-bold cursor-pointer">Patient Portal</button>
               <button
                 type="button"
                 onClick={openStaffPortal}
-                className="text-slate-400 hover:text-slate-700 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer underline-offset-4 hover:underline"
-                id="footer-staff-portal-link"
+                className="text-slate-500 hover:text-slate-800 transition-colors inline-flex items-center gap-1 cursor-pointer font-medium"
               >
                 <Lock size={11} />
                 <span>Hospital Staff &amp; Admin</span>
@@ -1390,13 +1393,15 @@ export default function LandingPage({
       </div>
 
       {/* Dedicated Hospital Staff & Admin Portal Modal (/staff) */}
-      <HospitalStaffPortal
-        isOpen={isStaffPortalOpen}
-        onClose={closeStaffPortal}
-        verifiedDoctors={verifiedDoctors}
-        onDoctorLogin={onDoctorLogin}
-        onOnboardDoctor={onOnboardDoctor}
-      />
+      {isStaffPortalOpen && (
+        <HospitalStaffPortalModal
+          isOpen={isStaffPortalOpen}
+          onClose={closeStaffPortal}
+          verifiedDoctors={verifiedDoctors}
+          onDoctorLogin={onDoctorLogin}
+          onDoctorOnboard={onDoctorRegister}
+        />
+      )}
     </div>
   );
 }
