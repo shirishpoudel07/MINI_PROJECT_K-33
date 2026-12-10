@@ -32,6 +32,11 @@ export default defineConfig({
           proxy.on('error', (_err, _req, _res) => {
             // Suppress noisy unhandled ws proxy ECONNREFUSED when backend is offline
           });
+          proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+            socket.on('error', () => {
+              // Suppress socket errors during backend watch restarts
+            });
+          });
         },
       },
     },

@@ -342,7 +342,6 @@ function App() {
                 assignedDoctorId: serverPat.assignedDoctorId !== undefined ? serverPat.assignedDoctorId : localPat.assignedDoctorId,
                 status: serverPat.status || localPat.status || 'active',
                 medicalReport: serverPat.medicalReport || localPat.medicalReport,
-                pin: serverPat.pin || localPat.pin || '1234',
                 exerciseLogs: getStoredWorkoutLogs(
                   serverPat.id,
                   [...(serverPat.exerciseLogs || []), ...(localPat.exerciseLogs || [])]

@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   ActivitySquare,
   Stethoscope,
-  UserPlus,
   KeyRound,
   ShieldCheck,
   ArrowRight,
@@ -20,13 +19,11 @@ import {
   HeartPulse,
   Eye,
   EyeOff,
-  FileText,
 } from 'lucide-react';
-import { createPatient, loginPatient } from '../api/client';
+import { loginPatient } from '../api/client';
 import HospitalStaffPortalModal from './HospitalStaffPortalModal';
 import AuraBackground from './AuraBackground';
 
-const createPatientId = () => `p${Date.now()}`;
 const PAIN_PILL_OPTIONS = [
   { id: 'Sore', badgeClass: 'bg-amber-50/95 text-amber-900 border-amber-200 hover:bg-amber-100', activeClass: 'bg-amber-500 text-white border-amber-600 shadow-sm' },
   { id: 'Stiff', badgeClass: 'bg-orange-50/95 text-orange-900 border-orange-200 hover:bg-orange-100', activeClass: 'bg-orange-500 text-white border-orange-600 shadow-sm' },
@@ -199,7 +196,6 @@ function HeroDailyStreakHudCard() {
 export default function LandingPage({
   verifiedDoctors = [],
   onPatientLogin,
-  onPatientRegister,
   onDoctorLogin,
   onOpenAdmin = null,
 }) {
@@ -304,9 +300,6 @@ export default function LandingPage({
     };
   }, []);
 
-  // Patient Recovery Portal sub-tab: 'signin' | 'register'
-  const [patientTab, setPatientTab] = useState('signin');
-
   // Dedicated Hospital Staff Modal (synced with /staff route)
   const [isStaffPortalOpen, setIsStaffPortalOpen] = useState(() => {
     try {
@@ -359,26 +352,7 @@ export default function LandingPage({
   const [showLoginPin, setShowLoginPin] = useState(false);
   const [patLoginError, setPatLoginError] = useState('');
 
-  // Patient Card: Register State
-  const [patName, setPatName] = useState('');
-  const [patAge, setPatAge] = useState('28');
-  const [patCondition, setPatCondition] = useState('Upper-Body Shoulder & Elbow Rehab');
-  const [patPain, setPatPain] = useState(4);
-  const [patDoctor, setPatDoctor] = useState(verifiedDoctors[0]?.name || 'Dr. Alex Vance, PT, DPT, PhD');
-  const [patRegPin, setPatRegPin] = useState('');
-  const [showRegPin, setShowRegPin] = useState(false);
-  const [patUploadedFile, setPatUploadedFile] = useState(null);
-  const [patNotes] = useState(
-    'Clinical Discharge Summary: Patient cleared for outpatient guided upper-body mobility rehabilitation.'
-  );
-  const [patError, setPatError] = useState('');
-  const [isPatSubmitting, setIsPatSubmitting] = useState(false);
-
   const activeDoctors = verifiedDoctors.filter((d) => d.status !== 'suspended');
-  const effectivePatDoctor =
-    patDoctor && activeDoctors.some((d) => d.name === patDoctor)
-      ? patDoctor
-      : activeDoctors[0]?.name || 'Dr. Alex Vance, PT, DPT, PhD';
 
   // Inquiry Form State
   const [contactName, setContactName] = useState('');
@@ -395,8 +369,7 @@ export default function LandingPage({
     }
   };
 
-  const navigateToPatientPortal = (tab = 'signin') => {
-    setPatientTab(tab);
+  const navigateToPatientPortal = () => {
     setMobileMenuOpen(false);
     if (entryHubRef.current) {
       entryHubRef.current.scrollIntoView({ behavior: 'smooth' });
@@ -443,90 +416,6 @@ export default function LandingPage({
         setPatLoginError(err.message || 'Incorrect Patient Password or PIN.');
       }
     }
-  };
-
-  const handleRegisterPatientSubmit = async (e) => {
-    e.preventDefault();
-    setPatError('');
-
-    if (!patName.trim()) {
-      setPatError('Please enter your full legal name.');
-      return;
-    }
-    if (!patCondition.trim()) {
-      setPatError('Please specify your physical injury or condition.');
-      return;
-    }
-    const cleanPin = patRegPin.trim();
-    if (!cleanPin || cleanPin.length < 4) {
-      setPatError('Please set a Patient Login PIN of at least 4 characters.');
-      return;
-    }
-
-    setIsPatSubmitting(true);
-    const patientId = createPatientId();
-    const matchedDoctor = activeDoctors.find((d) => d.name === effectivePatDoctor);
-
-    const payload = {
-      id: patientId,
-      name: patName.trim(),
-      pin: cleanPin,
-      condition: patCondition.trim(),
-      assignedDoctor: effectivePatDoctor,
-      assignedDoctorId: matchedDoctor?.id || null,
-      status: 'active',
-      adherenceScore: 0,
-      consistencyStreak: 0,
-      exerciseLogs: [],
-      progressData: [],
-      recoveryTimeline: [],
-      medicalReport:
-        patUploadedFile || patNotes.trim()
-          ? {
-            fileName: patUploadedFile?.name || 'Hospital_Intake_Summary.pdf',
-            fileSize: patUploadedFile?.size || '1.0 MB',
-            notes: patNotes.trim(),
-          }
-          : null,
-      messages: [],
-      activeVideos: [],
-    };
-
-    try {
-      const serverPatient = await createPatient(payload);
-      const mergedPatient = {
-        ...payload,
-        ...(serverPatient?.id ? serverPatient : {}),
-        assignedDoctor: serverPatient?.assignedDoctor || payload.assignedDoctor,
-        medicalReport:
-          serverPatient?.medicalReport && typeof serverPatient.medicalReport === 'object'
-            ? serverPatient.medicalReport
-            : payload.medicalReport,
-        progressData:
-          serverPatient?.progressData && serverPatient.progressData.length > 0
-            ? serverPatient.progressData
-            : payload.progressData,
-      };
-      onPatientRegister(mergedPatient);
-    } catch {
-      onPatientRegister(payload);
-    } finally {
-      setIsPatSubmitting(false);
-    }
-  };
-
-  const handlePatientFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const sizeLabel =
-      file.size >= 1024 * 1024
-        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-    setPatUploadedFile({
-      name: file.name,
-      size: sizeLabel,
-      type: file.type || 'application/pdf',
-    });
   };
 
   const handleContactSubmit = (e) => {
@@ -703,7 +592,7 @@ export default function LandingPage({
               <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => navigateToPatientPortal('signin')}
+                  onClick={() => navigateToPatientPortal()}
                   className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-bold text-sm shadow-lg shadow-sky-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
                   id="hero-start-cta"
                 >
@@ -713,12 +602,10 @@ export default function LandingPage({
 
                 <button
                   type="button"
-                  onClick={() => navigateToPatientPortal('register')}
+                  onClick={() => scrollToSection('how-it-works')}
                   className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-white/75 hover:bg-white backdrop-blur-xl text-slate-800 border border-white/90 hover:border-sky-300 font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
-                  id="hero-register-cta"
                 >
-                  <UserPlus size={16} className="text-sky-600" />
-                  <span>Patient Registration</span>
+                  <span>How It Works</span>
                 </button>
               </div>
 
@@ -1014,328 +901,103 @@ export default function LandingPage({
             </div>
           </div>
 
-          <div className="max-w-xl mx-auto w-full space-y-5 relative z-10">
-            <div className="text-center space-y-2">
-              <span className="inline-flex px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-white text-sky-800 border border-slate-200 shadow-sm">
-                Patient Portal
+          <div className="max-w-xl mx-auto w-full space-y-6 relative z-10">
+            <div className="text-center space-y-3">
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-extrabold uppercase tracking-[0.16em] bg-white text-sky-800 border border-sky-200/80 shadow-sm">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                <span>Patient Recovery Portal</span>
               </span>
-              <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-                Access Your Care Plan
+              <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight leading-[1.12]">
+                Access Your{' '}
+                <span className="bg-gradient-to-r from-sky-600 via-blue-600 to-cyan-600 bg-clip-text text-transparent">
+                  Guided Care Plan
+                </span>
               </h2>
-              <p className="text-slate-600 text-xs sm:text-sm leading-relaxed">
-                Sign in with your Medical ID and PIN, or register as a new patient with your
-                hospital clinician.
+              <p className="text-slate-600 text-sm sm:text-[15px] leading-relaxed max-w-md mx-auto">
+                Sign in with the Medical ID and Access PIN provisioned by your hospital care team.
               </p>
             </div>
 
-            {(() => {
-              const selectedDocObj =
-                activeDoctors.find((d) => d.name === effectivePatDoctor) || activeDoctors[0];
-              const painLabel =
-                patPain === 0
-                  ? 'No Pain'
-                  : patPain <= 3
-                    ? 'Mild'
-                    : patPain <= 6
-                      ? 'Moderate'
-                      : 'Severe';
-
-              return (
-                <div className="rounded-2xl border border-slate-200/90 bg-white shadow-[0_20px_50px_-12px_rgba(15,23,42,0.08)] overflow-hidden">
-                  {/* Card Header */}
-                  <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 flex items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                        {patientTab === 'signin' ? 'Patient Sign In' : 'New Patient Registration'}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {patientTab === 'signin'
-                          ? 'Continue your clinician-supervised upper-body sessions.'
-                          : 'Set up your isolated rehabilitation profile and login PIN.'}
-                      </p>
-                    </div>
-                    <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-50 text-slate-600 border border-slate-200 shrink-0">
-                      <ShieldCheck size={12} className="text-sky-600" />
-                      <span>Private &amp; Encrypted</span>
-                    </span>
+            <div className="rounded-2xl border border-slate-200/90 bg-white shadow-[0_24px_55px_-14px_rgba(14,116,144,0.14)] overflow-hidden">
+              {/* Card Header */}
+              <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 bg-gradient-to-r from-sky-50/60 via-white to-cyan-50/40 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-600/20 shrink-0">
+                    <KeyRound size={18} />
                   </div>
-
-                  {/* Clean Hairline Underline Tabs */}
-                  <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50/70 text-xs font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setPatientTab('signin')}
-                      className={`py-3 px-4 transition-colors flex items-center justify-center gap-1.5 cursor-pointer border-b-2 -mb-px ${patientTab === 'signin'
-                        ? 'bg-white text-slate-950 border-sky-600 font-bold'
-                        : 'text-slate-500 hover:text-slate-800 border-transparent'
-                        }`}
-                    >
-                      <KeyRound size={13} className={patientTab === 'signin' ? 'text-sky-600' : 'text-slate-400'} />
-                      <span>Patient Login</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPatientTab('register')}
-                      className={`py-3 px-4 transition-colors flex items-center justify-center gap-1.5 cursor-pointer border-b-2 -mb-px ${patientTab === 'register'
-                        ? 'bg-white text-slate-950 border-sky-600 font-bold'
-                        : 'text-slate-500 hover:text-slate-800 border-transparent'
-                        }`}
-                    >
-                      <UserPlus size={13} className={patientTab === 'register' ? 'text-sky-600' : 'text-slate-400'} />
-                      <span>Patient Registration</span>
-                    </button>
-                  </div>
-
-                  <div className="p-6 sm:p-8">
-                    {/* TAB A: Clean Sign In */}
-                    {patientTab === 'signin' && (
-                      <form onSubmit={handlePatientSignInSubmit} className="space-y-4">
-                        {patLoginError && (
-                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-                            {patLoginError}
-                          </div>
-                        )}
-
-                        <div>
-                          <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                            Medical ID or Full Name
-                          </label>
-                          <input
-                            type="text"
-                            value={patLoginId}
-                            onChange={(e) => setPatLoginId(e.target.value)}
-                            placeholder="Enter your Medical ID or full name"
-                            className="w-full h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                            Access PIN
-                          </label>
-                          <div className="relative">
-                            <input
-                              type={showLoginPin ? 'text' : 'password'}
-                              value={patLoginPin}
-                              onChange={(e) => setPatLoginPin(e.target.value)}
-                              placeholder="Enter 4–6 digit PIN"
-                              className="w-full h-11 rounded-xl border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 font-mono tracking-widest focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowLoginPin((prev) => !prev)}
-                              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer p-1"
-                              aria-label={showLoginPin ? 'Hide PIN' : 'Show PIN'}
-                            >
-                              {showLoginPin ? <EyeOff size={16} /> : <Eye size={16} />}
-                            </button>
-                          </div>
-                        </div>
-
-                        <button
-                          type="submit"
-                          className="w-full h-11 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer mt-1"
-                        >
-                          <span>Continue to Patient Portal</span>
-                          <ArrowRight size={15} />
-                        </button>
-
-                        <p className="text-center text-xs text-slate-500 pt-1">
-                          New to VirtuHeal?{' '}
-                          <button
-                            type="button"
-                            onClick={() => setPatientTab('register')}
-                            className="text-sky-700 hover:text-sky-900 font-semibold underline cursor-pointer"
-                          >
-                            Register your profile
-                          </button>
-                        </p>
-                      </form>
-                    )}
-
-                    {/* TAB B: Clean Registration */}
-                    {patientTab === 'register' && (
-                      <form onSubmit={handleRegisterPatientSubmit} className="space-y-4">
-                        {patError && (
-                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-                            {patError}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-12 gap-3">
-                          <div className="col-span-8">
-                            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                              Full Legal Name
-                            </label>
-                            <input
-                              type="text"
-                              value={patName}
-                              onChange={(e) => setPatName(e.target.value)}
-                              placeholder="e.g. Ananya Rao"
-                              className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
-                              required
-                            />
-                          </div>
-                          <div className="col-span-4">
-                            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                              Age
-                            </label>
-                            <input
-                              type="number"
-                              min={12}
-                              max={110}
-                              value={patAge}
-                              onChange={(e) => setPatAge(e.target.value)}
-                              className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                            Primary Rehabilitation Focus / Diagnosis
-                          </label>
-                          <input
-                            type="text"
-                            value={patCondition}
-                            onChange={(e) => setPatCondition(e.target.value)}
-                            placeholder="e.g. Rotator Cuff Rehab or Elbow Mobility"
-                            className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
-                            required
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                              Assigned Clinician
-                            </label>
-                            <select
-                              value={effectivePatDoctor}
-                              onChange={(e) => setPatDoctor(e.target.value)}
-                              className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 cursor-pointer"
-                            >
-                              {activeDoctors.map((doc) => (
-                                <option key={doc.id} value={doc.name}>
-                                  {doc.name}
-                                </option>
-                              ))}
-                            </select>
-                            {selectedDocObj?.specialization && (
-                              <span className="text-[11px] text-slate-500 mt-1 block truncate">
-                                {selectedDocObj.specialization}
-                              </span>
-                            )}
-                          </div>
-
-                          <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                              <label className="text-xs font-semibold text-slate-700">
-                                Create Access PIN
-                              </label>
-                              <span className="text-[11px] text-slate-400">4–6 digits</span>
-                            </div>
-                            <div className="relative">
-                              <input
-                                type={showRegPin ? 'text' : 'password'}
-                                maxLength={6}
-                                value={patRegPin}
-                                onChange={(e) => setPatRegPin(e.target.value)}
-                                placeholder="••••"
-                                className="w-full h-10 rounded-xl border border-slate-300 bg-white pl-3 pr-9 text-sm text-slate-900 font-mono tracking-widest focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15"
-                                required
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setShowRegPin((prev) => !prev)}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer p-0.5"
-                                aria-label={showRegPin ? 'Hide PIN' : 'Show PIN'}
-                              >
-                                {showRegPin ? <EyeOff size={15} /> : <Eye size={15} />}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Clean Clinical VAS Scale (0-10) */}
-                        <div>
-                          <div className="flex justify-between items-center text-xs mb-1.5">
-                            <span className="font-semibold text-slate-700">
-                              Baseline Pain Score (VAS 0–10)
-                            </span>
-                            <span className="font-semibold text-slate-600">
-                              {patPain} / 10 &bull; {painLabel}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-11 gap-1">
-                            {Array.from({ length: 11 }, (_, score) => {
-                              const isActive = patPain === score;
-                              return (
-                                <button
-                                  key={score}
-                                  type="button"
-                                  onClick={() => setPatPain(score)}
-                                  className={`py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${isActive
-                                    ? 'bg-slate-900 text-white border-slate-900'
-                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                                    }`}
-                                >
-                                  {score}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Optional Clinical Intake Document Upload */}
-                        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <FileText size={15} className="text-slate-500 shrink-0" />
-                            <span className="text-xs text-slate-700 font-medium truncate">
-                              {patUploadedFile
-                                ? `${patUploadedFile.name} (${patUploadedFile.size})`
-                                : 'Medical Clearance / Discharge PDF (Optional)'}
-                            </span>
-                          </div>
-                          {patUploadedFile ? (
-                            <button
-                              type="button"
-                              onClick={() => setPatUploadedFile(null)}
-                              className="text-xs font-semibold text-rose-600 hover:text-rose-800 cursor-pointer shrink-0"
-                            >
-                              Remove
-                            </button>
-                          ) : (
-                            <label className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-slate-400 text-xs font-semibold text-slate-700 cursor-pointer shrink-0 transition-colors">
-                              <span>Upload</span>
-                              <input
-                                type="file"
-                                accept=".pdf,image/*"
-                                onChange={handlePatientFileChange}
-                                className="hidden"
-                              />
-                            </label>
-                          )}
-                        </div>
-
-                        <button
-                          type="submit"
-                          disabled={isPatSubmitting}
-                          className="w-full h-11 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                        >
-                          <span>
-                            {isPatSubmitting
-                              ? 'Creating Profile...'
-                              : 'Complete Registration & Continue'}
-                          </span>
-                          <ArrowRight size={15} />
-                        </button>
-                      </form>
-                    )}
+                  <div className="min-w-0">
+                    <h3 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
+                      Patient Sign In
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      Resume your prescribed upper-body sessions &amp; check-ins.
+                    </p>
                   </div>
                 </div>
-              );
-            })()}
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white text-slate-600 border border-slate-200/90 shadow-sm shrink-0">
+                  <ShieldCheck size={12} className="text-sky-600" />
+                  <span>Private &amp; Encrypted</span>
+                </span>
+              </div>
+
+              <div className="p-6 sm:p-8">
+                <form onSubmit={handlePatientSignInSubmit} className="space-y-4">
+                  {patLoginError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                      {patLoginError}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                      Medical ID, Email, or Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={patLoginId}
+                      onChange={(e) => setPatLoginId(e.target.value)}
+                      placeholder="Enter your Medical ID, email, or full name"
+                      className="w-full h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                      Access PIN
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showLoginPin ? 'text' : 'password'}
+                        value={patLoginPin}
+                        onChange={(e) => setPatLoginPin(e.target.value)}
+                        placeholder="Enter your access PIN or password"
+                        className="w-full h-11 rounded-xl border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 font-mono tracking-widest focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPin((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer p-1"
+                        aria-label={showLoginPin ? 'Hide PIN' : 'Show PIN'}
+                      >
+                        {showLoginPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full h-11 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer mt-1"
+                  >
+                    <span>Continue to Patient Portal</span>
+                    <ArrowRight size={15} />
+                  </button>
+
+                  <p className="text-center text-xs text-slate-500 pt-1">
+                    Patient accounts are provisioned by Hospital Administration.
+                  </p>
+                </form>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -1609,8 +1271,8 @@ export default function LandingPage({
                 Licensed Physical Rehabilitation Specialists
               </h2>
               <p className="text-slate-700 text-xs sm:text-sm leading-relaxed">
-                Select your attending specialist during patient registration or connect with our
-                clinical team below.
+                Your attending specialist is assigned during hospital intake, or you can connect
+                with our clinical team below.
               </p>
             </div>
 

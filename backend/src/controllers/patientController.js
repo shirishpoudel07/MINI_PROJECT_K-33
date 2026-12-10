@@ -13,6 +13,7 @@ import {
   getPatientSeedPin,
   safeCompareSecret,
 } from '../utils/dbFallback.js';
+import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
 export function buildFallbackPatients() {
   return [
@@ -349,7 +350,18 @@ export const getPatients = async (req, res) => {
     );
   } catch (error) {
     if (isDbConnectionError(error)) {
-      return res.json(buildFallbackPatients());
+      const store = await readLocalStore();
+      return res.json(
+        store.patients.map((p) => {
+          const formatted = formatPatientRecord(p);
+          const matchedDoc = matchDoctorForPatient(formatted, store.doctors);
+          return {
+            ...formatted,
+            assignedDoctorId: formatted.assignedDoctorId ?? matchedDoc?.id ?? null,
+            assignedDoctor: formatted.assignedDoctor ?? matchedDoc?.name ?? null,
+          };
+        })
+      );
     }
     console.error('Error fetching patients:', error);
     res.status(500).json({ error: 'Failed to fetch patients' });
@@ -385,6 +397,12 @@ export const getPatientById = async (req, res) => {
 
     res.json(formatPatientRecord(patient));
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const store = await readLocalStore();
+      const found = store.patients.find((p) => p.id === req.params.id);
+      if (!found) return res.status(404).json({ error: 'Patient not found' });
+      return res.json(formatPatientRecord(found));
+    }
     console.error('Error fetching patient:', error);
     res.status(500).json({ error: 'Failed to fetch patient' });
   }
@@ -436,8 +454,8 @@ export const loginPatient = async (req, res) => {
     return res.json({ patient: formatPatientRecord(matched) });
   } catch (error) {
     if (isDbConnectionError(error)) {
-      const fallback = buildFallbackPatients();
-      const matched = fallback.find((p) => {
+      const store = await readLocalStore();
+      const matched = store.patients.find((p) => {
         const id = (p.id || '').toLowerCase();
         const pEmail = (p.email || '').toLowerCase();
         const pName = (p.name || '').toLowerCase();
@@ -446,11 +464,19 @@ export const loginPatient = async (req, res) => {
       if (!matched) {
         return res.status(401).json({ error: 'Patient account not found.' });
       }
-      const expectedPin = getPatientSeedPin();
-      if (!expectedPin || !safeCompareSecret(secret, expectedPin)) {
+      if (matched.status === 'deactivated') {
+        return res.status(403).json({
+          error: 'Your patient account has been deactivated by Hospital Administration.',
+        });
+      }
+      const matchesPassword = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
+      const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+      const fallbackPin = getPatientSeedPin();
+      const matchesSeed = !matched.passwordHash && !matched.pin && fallbackPin && safeCompareSecret(secret, fallbackPin);
+      if (!matchesPassword && !matchesPin && !matchesSeed) {
         return res.status(401).json({ error: 'Invalid patient PIN or password.' });
       }
-      return res.json({ patient: matched });
+      return res.json({ patient: formatPatientRecord(matched) });
     }
     console.error('Error logging in patient:', error);
     res.status(500).json({ error: 'Failed to authenticate patient' });
@@ -568,6 +594,67 @@ export const createPatient = async (req, res) => {
 
     res.status(201).json(formattedPatient);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const {
+        name,
+        email = null,
+        password = null,
+        pin = '',
+        condition,
+        assignedDoctor = null,
+        assignedDoctorId = null,
+        medicalReport = null,
+        messages = [],
+        activeVideos = [],
+        id: customId,
+      } = req.body;
+      if (!name || !condition) {
+        return res.status(400).json({ error: 'Name and condition are required' });
+      }
+      const normalizedEmail = email ? String(email).trim().toLowerCase() : null;
+      const secretInput = String(password || pin || '').trim();
+      const created = await mutateLocalStore((db) => {
+        if (normalizedEmail && db.patients.some((p) => p.email === normalizedEmail)) {
+          const dup = new Error('A patient with that email already exists.');
+          dup.status = 409;
+          throw dup;
+        }
+        const matchedDoctor = matchDoctorForPatient({ assignedDoctor, assignedDoctorId }, db.doctors);
+        const id = customId || `p${Date.now()}`;
+        const record = {
+          id,
+          name: String(name).trim(),
+          email: normalizedEmail,
+          passwordHash: secretInput ? hashPassword(secretInput) : null,
+          pin: '',
+          condition: String(condition).trim(),
+          assignedDoctor: assignedDoctor ?? matchedDoctor?.name ?? null,
+          assignedDoctorId: assignedDoctorId ?? matchedDoctor?.id ?? null,
+          status: 'active',
+          medicalReport: medicalReport || null,
+          adherenceScore: 0,
+          consistencyStreak: 0,
+          messages: Array.isArray(messages) ? messages : [],
+          activeVideos: Array.isArray(activeVideos) ? activeVideos : [],
+          exerciseLogs: [],
+          painLogs: [],
+          createdAt: new Date().toISOString(),
+        };
+        db.patients.push(record);
+        return formatPatientRecord(record);
+      }).catch((e) => {
+        if (e.status === 409) {
+          res.status(409).json({ error: e.message });
+          return null;
+        }
+        throw e;
+      });
+      if (!created) return;
+      const formattedPatient = { ...created, progressData: [] };
+      const io = req.app.get('io');
+      if (io) io.emit('patient_created', formattedPatient);
+      return res.status(201).json(formattedPatient);
+    }
     console.error('Error creating patient:', error);
     res.status(500).json({ error: 'Failed to create patient' });
   }
@@ -608,6 +695,28 @@ export const updatePatient = async (req, res) => {
 
     res.json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const { name, condition, assignedDoctor, assignedDoctorId, status } = req.body;
+      const updated = await mutateLocalStore((db) => {
+        const idx = db.patients.findIndex((p) => p.id === id);
+        if (idx === -1) return null;
+        const curr = db.patients[idx];
+        db.patients[idx] = {
+          ...curr,
+          ...(name !== undefined && { name }),
+          ...(condition !== undefined && { condition }),
+          ...(assignedDoctor !== undefined && { assignedDoctor }),
+          ...(assignedDoctorId !== undefined && { assignedDoctorId }),
+          ...(status !== undefined && { status }),
+        };
+        return formatPatientRecord(db.patients[idx]);
+      });
+      if (!updated) return res.status(404).json({ error: 'Patient not found' });
+      const io = req.app.get('io');
+      if (io) io.emit('patient_updated', updated);
+      return res.json(updated);
+    }
     console.error('Error updating patient:', error);
     res.status(500).json({ error: 'Failed to update patient' });
   }
@@ -624,6 +733,16 @@ export const deletePatient = async (req, res) => {
     }
     res.json({ message: 'Patient removed successfully', id });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      await mutateLocalStore((db) => {
+        db.patients = db.patients.filter((p) => p.id !== id);
+      });
+      markSeededPatientDeleted(id);
+      const io = req.app.get('io');
+      if (io) io.emit('patient_deleted', { id });
+      return res.json({ message: 'Patient removed successfully', id });
+    }
     console.error('Error deleting patient:', error);
     res.status(500).json({ error: 'Failed to delete patient' });
   }
@@ -796,6 +915,72 @@ export const completeExercise = async (req, res) => {
       notification,
     });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id: patientId } = req.params;
+      const {
+        assignmentId,
+        exerciseId,
+        painLevel = 0,
+        sets = 3,
+        reps = 10,
+        repsCompleted,
+        date,
+        completedAt,
+        notes = '',
+        title: fallbackTitle,
+      } = req.body;
+      const result = await mutateLocalStore((db) => {
+        const idx = db.patients.findIndex((p) => p.id === patientId);
+        if (idx === -1) return null;
+        const patient = db.patients[idx];
+        const canonicalExerciseId = exerciseId ? (canonicalizeTrackerProfile(exerciseId) || exerciseId) : null;
+        const assignment = (patient.activeVideos || []).find(
+          (a) => a.id === assignmentId || (canonicalExerciseId && (a.videoId === canonicalExerciseId || a.videoId === exerciseId))
+        ) || {
+          id: assignmentId || canonicalExerciseId || `assign-${Date.now()}`,
+          videoId: canonicalExerciseId || exerciseId,
+          title: fallbackTitle || canonicalExerciseId || 'Physical Therapy Routine',
+        };
+        const completedTimestamp = completedAt ? new Date(completedAt).toISOString() : new Date().toISOString();
+        const actualRepsCompleted = Math.max(0, Number(repsCompleted ?? reps ?? 0) || 0);
+        const log = {
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          patientId,
+          assignmentId: assignment.id,
+          exerciseId: canonicalExerciseId || assignment.videoId || exerciseId,
+          title: assignment.title,
+          painLevel: Number(painLevel) || 0,
+          sets: Number(sets) || 3,
+          reps: actualRepsCompleted,
+          repsCompleted: actualRepsCompleted,
+          notes: notes || '',
+          completedAt,
+          date: toLocalDateKey(date || completedTimestamp),
+        };
+        patient.exerciseLogs = [log, ...(patient.exerciseLogs || [])];
+        const cleanUpdatedPatient = formatPatientRecord(patient);
+        const isHighPain = Number(painLevel) >= 7;
+        const notification = {
+          id: `n-${Date.now()}`,
+          patientId,
+          patientName: patient.name,
+          patientCondition: patient.condition,
+          title: isHighPain ? 'High Pain Flare-up Alert' : 'Exercise Routine Completed',
+          message: `Completed ${actualRepsCompleted} reps across ${sets} sets for "${assignment.title}". Pain score: ${painLevel}/10.`,
+          type: isHighPain ? 'alert' : 'exercise',
+          time: `Today ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+          isUnread: true,
+        };
+        return { log, cleanUpdatedPatient, notification };
+      });
+      if (!result) return res.status(404).json({ error: 'Patient not found' });
+      return res.json({
+        success: true,
+        log: result.log,
+        patient: result.cleanUpdatedPatient,
+        notification: result.notification,
+      });
+    }
     console.error('Error completing exercise:', error);
     res.status(500).json({ error: 'Failed to record exercise completion' });
   }

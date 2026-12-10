@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
+backend/.local-db.json
+.local-db.json
 
 # Environment variables
 .env

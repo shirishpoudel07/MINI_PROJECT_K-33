@@ -12,6 +12,8 @@ import {
   buildPainNotificationFromLogs,
 } from '../../../src/utils/painAnalytics.js';
 import { ensureInitialPatientsSeeded } from './patientController.js';
+import { isDbConnectionError } from '../utils/dbFallback.js';
+import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
 function normalizeSensationInput(raw) {
   const clean = String(raw || '').trim().toLowerCase();
@@ -82,6 +84,22 @@ export const getPainLogs = async (req, res) => {
       redFlag,
     });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const cleanPatientId = normalizePatientId(req.query.patientId);
+      const store = await readLocalStore();
+      const patient = store.patients.find((p) => p.id === cleanPatientId);
+      const enrichedLogs = (patient?.painLogs || []).map((l) =>
+        enrichPainLogRecord(l, {
+          patientName: patient?.name || '',
+          doctorId: patient?.assignedDoctorId || patient?.assignedDoctor || null,
+        })
+      );
+      return res.json({
+        logs: filterPainLogsByTimeframe(enrichedLogs, String(req.query.timeframe || 'all')),
+        allLogsCount: enrichedLogs.length,
+        redFlag: evaluatePainRedFlags(enrichedLogs),
+      });
+    }
     console.error('Error fetching pain logs:', error);
     res.status(500).json({ error: 'Failed to fetch pain logs.' });
   }
@@ -254,6 +272,88 @@ export const createPainLog = async (req, res) => {
       notification: clinicianNotification,
     });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { patientId, patientName, doctorId, exerciseId = null, zoneId, zoneIds, region, bodyPart, sensation, severity, notes = '', createdAt } = req.body;
+      const cleanPatientId = normalizePatientId(patientId);
+      const zonesInput = Array.isArray(zoneIds) && zoneIds.length > 0 ? zoneIds : [zoneId, region, bodyPart].filter(Boolean);
+      const uniqueZones = Array.from(new Set(zonesInput.map((z) => resolveZoneId(z)).filter(Boolean)));
+      const cleanSensation = normalizeSensationInput(sensation);
+      const numSeverity = normalizeSeverityInput(severity);
+      if (!cleanPatientId || uniqueZones.length === 0 || !VALID_SENSATIONS.has(cleanSensation) || !VALID_SEVERITIES.has(numSeverity)) {
+        return res.status(400).json({ error: 'Valid patientId, upper-body zone, sensation, and severity (1-10) are required.' });
+      }
+      const cleanNotes = notes ? String(notes).trim().slice(0, 250) : null;
+      const timestampIso = (createdAt && !Number.isNaN(new Date(createdAt).getTime()) ? new Date(createdAt) : new Date()).toISOString();
+      try {
+        const result = await mutateLocalStore((db) => {
+          const patient = db.patients.find((p) => p.id === cleanPatientId);
+          if (!patient) {
+            const nf = new Error(`Patient "${cleanPatientId}" was not found.`);
+            nf.status = 404;
+            throw nf;
+          }
+          const resolvedPatientName = patient.name || String(patientName || 'Patient').trim();
+          const resolvedDoctorId = patient.assignedDoctorId || doctorId || patient.assignedDoctor || null;
+          const rawCreated = uniqueZones.map((z, idx) => ({
+            id: `pain_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            patientId: cleanPatientId,
+            exerciseId: exerciseId ? String(exerciseId).trim() : null,
+            zoneId: z,
+            sensation: cleanSensation,
+            severity: numSeverity,
+            notes: cleanNotes || null,
+            createdAt: timestampIso,
+          }));
+          patient.painLogs = [...rawCreated, ...(patient.painLogs || [])];
+          const createdLogs = rawCreated.map((l) => enrichPainLogRecord(l, { patientName: resolvedPatientName, doctorId: resolvedDoctorId }));
+          const allLogs = patient.painLogs.map((l) => enrichPainLogRecord(l, { patientName: resolvedPatientName, doctorId: resolvedDoctorId }));
+          const redFlag = evaluatePainRedFlags(allLogs);
+          const notifPayload = buildPainNotificationFromLogs(createdLogs, {
+            id: cleanPatientId,
+            name: resolvedPatientName,
+            condition: patient.condition,
+            assignedDoctorId: resolvedDoctorId,
+          });
+          let clinicianNotification = null;
+          if (notifPayload) {
+            const savedNotif = {
+              id: notifPayload.id,
+              patientId: cleanPatientId,
+              patientName: resolvedPatientName,
+              patientCondition: notifPayload.patientCondition,
+              title: notifPayload.title,
+              message: notifPayload.message,
+              type: notifPayload.type,
+              time: 'Just now',
+              isUnread: true,
+              createdAt: timestampIso,
+            };
+            db.notifications = [savedNotif, ...(db.notifications || [])];
+            clinicianNotification = {
+              ...savedNotif,
+              doctorId: resolvedDoctorId,
+              zoneId: notifPayload.zoneId,
+              region: notifPayload.region,
+              bodyPart: notifPayload.bodyPart,
+              sensation: cleanSensation,
+              severity: numSeverity,
+              notes: cleanNotes,
+              highPriority: notifPayload.highPriority,
+              painLogId: notifPayload.painLogId,
+            };
+          }
+          return { createdLogs, allLogs, redFlag, clinicianNotification };
+        });
+        const io = req.app.get('io');
+        if (io) {
+          io.emit('pain_logs_updated', { patientId: cleanPatientId, createdLogs: result.createdLogs, painLogs: result.allLogs, redFlag: result.redFlag });
+          if (result.clinicianNotification) io.emit('new_notification', result.clinicianNotification);
+        }
+        return res.status(201).json({ created: result.createdLogs, painLogs: result.allLogs, redFlag: result.redFlag, notification: result.clinicianNotification });
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('[painController.createPainLog] Error saving pain log:', {
       message: error?.message,
       code: error?.code,

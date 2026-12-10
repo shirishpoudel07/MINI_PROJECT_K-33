@@ -5,6 +5,7 @@ import {
   getDoctorSeedPin,
   safeCompareSecret,
 } from '../utils/dbFallback.js';
+import { readLocalStore } from '../utils/localStore.js';
 
 export const INITIAL_HOSPITAL_DOCTORS = [
   {
@@ -172,9 +173,10 @@ export const listDoctors = async (req, res) => {
   } catch (error) {
     if (isDbConnectionError(error)) {
       const { activeOnly } = req.query;
+      const store = await readLocalStore();
       const list = activeOnly === 'true'
-        ? INITIAL_HOSPITAL_DOCTORS.filter((d) => d.status !== 'suspended')
-        : INITIAL_HOSPITAL_DOCTORS;
+        ? store.doctors.filter((d) => d.status !== 'suspended')
+        : store.doctors;
       return res.json(list.map(sanitizeDoctor));
     }
     console.error('Error listing doctors:', error);
@@ -216,7 +218,8 @@ export const loginDoctor = async (req, res) => {
     return res.json({ doctor: sanitizeDoctor(matched) });
   } catch (error) {
     if (isDbConnectionError(error)) {
-      const matched = matchDoctorByIdentifier(INITIAL_HOSPITAL_DOCTORS, lookup);
+      const store = await readLocalStore();
+      const matched = matchDoctorByIdentifier(store.doctors, lookup);
       if (!matched) {
         return res.status(401).json({ error: 'No clinician account found matching those credentials.' });
       }
@@ -225,8 +228,11 @@ export const loginDoctor = async (req, res) => {
           error: 'This clinician account has been suspended by Hospital Administration and cannot access /doctor.',
         });
       }
-      const expectedPin = getDoctorSeedPin();
-      if (!expectedPin || !safeCompareSecret(secret, expectedPin)) {
+      const matchesHash = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
+      const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+      const fallbackPin = getDoctorSeedPin();
+      const matchesSeed = !matched.passwordHash && !matched.pin && fallbackPin && safeCompareSecret(secret, fallbackPin);
+      if (!matchesHash && !matchesPin && !matchesSeed) {
         return res.status(401).json({ error: 'Invalid clinician password or PIN.' });
       }
       return res.json({ doctor: sanitizeDoctor(matched) });

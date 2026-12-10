@@ -1,5 +1,6 @@
 import prisma from '../prisma.js';
 import { isDbConnectionError } from '../utils/dbFallback.js';
+import { readLocalStore } from '../utils/localStore.js';
 
 export const VERIFIED_TRACKER_PROFILES = [
   'shoulder_abduction',
@@ -547,8 +548,11 @@ export const getVideos = async (req, res) => {
     return res.json(sortLibraryTwoTier(doctorScoped));
   } catch (error) {
     if (isDbConnectionError(error)) {
-      const { doctorId, category, search } = req.query;
-      let list = VERIFIED_VIDEO_CATALOG.map((v) => formatLibraryVideo({ ...v, isActive: true }));
+      const { doctorId, category, search, includeInactive } = req.query;
+      const store = await readLocalStore();
+      let list = store.videos
+        .filter((v) => includeInactive === 'true' || v.isActive !== false)
+        .map(formatLibraryVideo);
       if (category) list = list.filter((v) => v.category === category);
       if (search) {
         const q = String(search).toLowerCase();
@@ -584,6 +588,13 @@ export const getVideoById = async (req, res) => {
     }
     res.json(formatLibraryVideo(video));
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const store = await readLocalStore();
+      const canonicalId = canonicalizeTrackerProfile(req.params.id) || req.params.id;
+      const found = store.videos.find((v) => v.id === canonicalId || v.id === req.params.id);
+      if (!found) return res.status(404).json({ error: 'Video not found in verified upper-body library' });
+      return res.json(formatLibraryVideo(found));
+    }
     console.error('Error fetching video:', error);
     res.status(500).json({ error: 'Failed to fetch video' });
   }

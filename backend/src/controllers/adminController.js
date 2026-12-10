@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import prisma from '../prisma.js';
 import { hashPassword } from '../utils/password.js';
 import {
-  INITIAL_HOSPITAL_DOCTORS,
   ensureInitialDoctorsSeeded,
   sanitizeDoctor,
   matchDoctorForPatient,
@@ -24,7 +23,6 @@ import {
   VERIFIED_VIDEO_CATALOG,
 } from './videoController.js';
 import {
-  buildFallbackPatients,
   formatPatientRecord,
   computeBackendAnalytics,
   formatLogRecord,
@@ -32,6 +30,7 @@ import {
   markSeededPatientDeleted,
 } from './patientController.js';
 import { isDbConnectionError } from '../utils/dbFallback.js';
+import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -137,28 +136,47 @@ export const getAdminOverview = async (_req, res) => {
     });
   } catch (error) {
     if (isDbConnectionError(error)) {
-      const fallbackPatients = buildFallbackPatients().map((p) => ({
-        ...p,
-        sessionsCompleted: 0,
-      }));
-      const fallbackDoctors = INITIAL_HOSPITAL_DOCTORS.map((doc) => ({
+      const store = await readLocalStore();
+      const doctors = store.doctors || [];
+      const patients = store.patients || [];
+      const videos = store.videos || [];
+
+      const formattedDoctors = doctors.map((doc) => ({
         ...sanitizeDoctor(doc),
-        assignedPatientCount: countPatientsForDoctor(fallbackPatients, doc, INITIAL_HOSPITAL_DOCTORS),
+        assignedPatientCount: countPatientsForDoctor(patients, doc, doctors),
       }));
-      const fallbackVideos = sortLibraryTwoTier(
-        VERIFIED_VIDEO_CATALOG.map((v) => formatLibraryVideo({ ...v, isActive: true }))
-      );
+
+      const formattedPatients = patients.map((p) => {
+        const base = formatPatientRecord(p);
+        const matchedDoc = matchDoctorForPatient(base, doctors);
+        const logs = (p.exerciseLogs || []).map(formatLogRecord);
+        return {
+          ...base,
+          assignedDoctorId: base.assignedDoctorId ?? matchedDoc?.id ?? null,
+          assignedDoctor: base.assignedDoctor ?? matchedDoc?.name ?? null,
+          sessionsCompleted: logs.length,
+          analytics: computeBackendAnalytics(logs),
+        };
+      });
+
+      const formattedVideos = sortLibraryTwoTier(videos.map(formatLibraryVideo));
+      const activeDoctorsCount = formattedDoctors.filter((d) => d.status !== 'suspended').length;
+      const unassignedPatientsCount = formattedPatients.filter(
+        (p) => !p.assignedDoctorId && !(p.assignedDoctor || '').trim()
+      ).length;
+      const activeLibraryVideosCount = formattedVideos.filter((v) => v.isActive !== false).length;
+
       return res.json({
         kpis: {
-          totalDoctors: fallbackDoctors.length,
-          activeDoctors: fallbackDoctors.filter((d) => d.status !== 'suspended').length,
-          totalPatients: fallbackPatients.length,
-          unassignedPatients: 0,
-          activeLibraryVideos: fallbackVideos.length,
+          totalDoctors: formattedDoctors.length,
+          activeDoctors: activeDoctorsCount,
+          totalPatients: formattedPatients.length,
+          unassignedPatients: unassignedPatientsCount,
+          activeLibraryVideos: activeLibraryVideosCount,
         },
-        doctors: fallbackDoctors,
-        patients: fallbackPatients,
-        videos: fallbackVideos,
+        doctors: formattedDoctors,
+        patients: formattedPatients,
+        videos: formattedVideos,
       });
     }
     console.error('Error fetching admin overview:', error);
@@ -222,6 +240,49 @@ export const createAdminDoctor = async (req, res) => {
 
     res.status(201).json(safe);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { name, email, password, specialization, license, pin = '', clinic = 'VirtuHeal Clinical Center' } = req.body;
+      if (!name?.trim() || !email?.trim() || !password?.trim() || !specialization?.trim() || !license?.trim()) {
+        return res.status(400).json({
+          error: 'Full Name, Email, Temporary Password, Specialization, and Medical License ID are required.',
+        });
+      }
+      const cleanEmail = String(email).trim().toLowerCase();
+      const cleanName = String(name).trim();
+      const rawShort = cleanName.split(',')[0].trim();
+      const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
+      try {
+        const safe = await mutateLocalStore((db) => {
+          if (db.doctors.some((d) => (d.email || '').toLowerCase() === cleanEmail)) {
+            const dup = new Error(`A clinician with email "${cleanEmail}" already exists.`);
+            dup.status = 409;
+            throw dup;
+          }
+          const created = {
+            id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            name: cleanName,
+            shortName,
+            email: cleanEmail,
+            passwordHash: hashPassword(password),
+            pin: pin ? String(pin).trim() : '',
+            role: 'doctor',
+            specialization: String(specialization).trim(),
+            license: String(license).trim(),
+            title: String(specialization).trim(),
+            clinic: String(clinic || 'VirtuHeal Clinical Center').trim(),
+            status: 'active',
+            createdAt: new Date().toISOString(),
+          };
+          db.doctors.push(created);
+          return { ...sanitizeDoctor(created), assignedPatientCount: 0 };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('doctor_updated', safe);
+        return res.status(201).json(safe);
+      } catch (localErr) {
+        if (localErr.status === 409) return res.status(409).json({ error: localErr.message });
+      }
+    }
     console.error('Error creating doctor:', error);
     res.status(500).json({ error: 'Failed to onboard clinician.' });
   }
@@ -292,6 +353,56 @@ export const updateAdminDoctor = async (req, res) => {
 
     res.json(safe);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const { name, email, specialization, license, status, password, pin, clinic } = req.body;
+      try {
+        const safe = await mutateLocalStore((db) => {
+          const idx = db.doctors.findIndex((d) => d.id === id);
+          if (idx === -1) {
+            const nf = new Error('Doctor not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const existing = db.doctors[idx];
+          const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : existing.email;
+          if (cleanEmail !== existing.email && db.doctors.some((d) => d.id !== id && (d.email || '').toLowerCase() === cleanEmail)) {
+            const dup = new Error(`Email "${cleanEmail}" is already assigned to another doctor.`);
+            dup.status = 409;
+            throw dup;
+          }
+          const nextName = name !== undefined ? String(name).trim() : existing.name;
+          const rawShort = nextName.split(',')[0].trim();
+          const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
+          const nextStatus = status !== undefined ? (status === 'suspended' ? 'suspended' : 'active') : existing.status;
+          const updated = {
+            ...existing,
+            name: nextName,
+            shortName,
+            email: cleanEmail,
+            ...(specialization !== undefined && { specialization: String(specialization).trim(), title: String(specialization).trim() }),
+            ...(license !== undefined && { license: String(license).trim() }),
+            ...(clinic !== undefined && { clinic: String(clinic).trim() }),
+            ...(pin !== undefined && String(pin).trim() ? { passwordHash: hashPassword(String(pin).trim()), pin: '' } : {}),
+            ...(password && String(password).trim() ? { passwordHash: hashPassword(password), pin: '' } : {}),
+            status: nextStatus,
+          };
+          db.doctors[idx] = updated;
+          if (nextName !== existing.name) {
+            db.patients = db.patients.map((p) => (p.assignedDoctorId === id ? { ...p, assignedDoctor: nextName } : p));
+          }
+          return {
+            ...sanitizeDoctor(updated),
+            assignedPatientCount: countPatientsForDoctor(db.patients, updated, db.doctors),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('doctor_updated', safe);
+        return res.json(safe);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('Error updating doctor:', error);
     res.status(500).json({ error: 'Failed to update clinician.' });
   }
@@ -372,6 +483,71 @@ export const createAdminPatient = async (req, res) => {
 
     res.status(201).json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { name, email, password, diagnosis, condition, assignedDoctorId = null, pin = '' } = req.body;
+      const diagNote = String(diagnosis || condition || '').trim();
+      if (!name?.trim() || !email?.trim() || !password?.trim() || !diagNote) {
+        return res.status(400).json({
+          error: 'Full Name, Email, Temporary Password, and Diagnosis note are required.',
+        });
+      }
+      const cleanEmail = String(email).trim().toLowerCase();
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          if (db.patients.some((p) => (p.email || '').toLowerCase() === cleanEmail)) {
+            const dup = new Error(`A patient with email "${cleanEmail}" already exists.`);
+            dup.status = 409;
+            throw dup;
+          }
+          let resolvedDoctorName = null;
+          let resolvedDoctorId = null;
+          if (assignedDoctorId && String(assignedDoctorId).trim()) {
+            const doc = db.doctors.find((d) => d.id === String(assignedDoctorId).trim());
+            if (!doc) {
+              const nf = new Error('Selected doctor does not exist.');
+              nf.status = 404;
+              throw nf;
+            }
+            if (doc.status === 'suspended') {
+              const bad = new Error('Cannot assign a patient to a suspended clinician.');
+              bad.status = 400;
+              throw bad;
+            }
+            resolvedDoctorId = doc.id;
+            resolvedDoctorName = doc.name;
+          }
+          const created = {
+            id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            name: String(name).trim(),
+            email: cleanEmail,
+            passwordHash: hashPassword(password),
+            pin: pin ? String(pin).trim() : '',
+            condition: diagNote,
+            assignedDoctorId: resolvedDoctorId,
+            assignedDoctor: resolvedDoctorName,
+            status: 'active',
+            adherenceScore: 0,
+            consistencyStreak: 0,
+            activeVideos: [],
+            messages: [],
+            exerciseLogs: [],
+            painLogs: [],
+            createdAt: new Date().toISOString(),
+          };
+          db.patients.push(created);
+          return {
+            ...formatPatientRecord(created),
+            sessionsCompleted: 0,
+            analytics: computeBackendAnalytics([]),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('patient_created', formatted);
+        return res.status(201).json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('Error registering admin patient:', error);
     res.status(500).json({ error: 'Failed to register patient.' });
   }
@@ -446,6 +622,66 @@ export const updateAdminPatient = async (req, res) => {
 
     res.json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const { name, email, condition, assignedDoctorId, status } = req.body;
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          const idx = db.patients.findIndex((p) => p.id === id);
+          if (idx === -1) {
+            const nf = new Error('Patient not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const existing = db.patients[idx];
+          const next = { ...existing };
+          if (name !== undefined) next.name = String(name).trim();
+          if (condition !== undefined) next.condition = String(condition).trim();
+          if (status !== undefined) next.status = status === 'deactivated' ? 'deactivated' : 'active';
+          if (email !== undefined) {
+            const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+            if (cleanEmail && cleanEmail !== existing.email && db.patients.some((p) => p.id !== id && (p.email || '').toLowerCase() === cleanEmail)) {
+              const dup = new Error(`Email "${cleanEmail}" is already registered.`);
+              dup.status = 409;
+              throw dup;
+            }
+            next.email = cleanEmail;
+          }
+          if (assignedDoctorId !== undefined) {
+            if (!assignedDoctorId || String(assignedDoctorId).trim() === '') {
+              next.assignedDoctorId = null;
+              next.assignedDoctor = null;
+            } else {
+              const doc = db.doctors.find((d) => d.id === String(assignedDoctorId).trim());
+              if (!doc) {
+                const nf = new Error('Target clinician not found.');
+                nf.status = 404;
+                throw nf;
+              }
+              if (doc.status === 'suspended') {
+                const bad = new Error('Cannot assign patient to a suspended clinician.');
+                bad.status = 400;
+                throw bad;
+              }
+              next.assignedDoctorId = doc.id;
+              next.assignedDoctor = doc.name;
+            }
+          }
+          db.patients[idx] = next;
+          const logs = (next.exerciseLogs || []).map(formatLogRecord);
+          return {
+            ...formatPatientRecord(next),
+            sessionsCompleted: logs.length,
+            analytics: computeBackendAnalytics(logs),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('patient_updated', formatted);
+        return res.json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('Error updating admin patient:', error);
     res.status(500).json({ error: 'Failed to update patient.' });
   }
@@ -590,6 +826,70 @@ export const allotPatientExercises = async (req, res) => {
 
     res.json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id: patientId } = req.params;
+      const { exercises = [] } = req.body;
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          const idx = db.patients.findIndex((p) => p.id === patientId);
+          if (idx === -1) {
+            const nf = new Error('Patient not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const patient = db.patients[idx];
+          const seenVideoIds = new Set();
+          const todayDate = new Date().toISOString().split('T')[0];
+          const baseTime = Date.now();
+          const nextVideos = [];
+          for (const item of Array.isArray(exercises) ? exercises : []) {
+            const rawVidId = String(item?.videoId || '').trim();
+            const fallbackRef = String(
+              item?.exerciseId || item?.trackingMode || item?.exerciseKey || item?.configId || item?.trackerProfile || item?.trackingPreset || item?.id || ''
+            ).trim();
+            const rawCandidate = rawVidId && !rawVidId.startsWith('assign-') && !rawVidId.startsWith('ex-cv-') ? rawVidId : fallbackRef;
+            const vidId = rawCandidate.startsWith('vid_') ? rawCandidate : (canonicalizeTrackerProfile(rawCandidate) || rawCandidate);
+            if (!vidId || seenVideoIds.has(vidId)) continue;
+            const lib = db.videos.find((v) => v.id === vidId);
+            const resolvedProfile = lib ? canonicalizeTrackerProfile(lib.trackerProfile) : null;
+            if (!lib || !resolvedProfile || !VERIFIED_TRACKER_PROFILE_SET.has(resolvedProfile)) {
+              const bad = new Error(`Exercise "${vidId}" must belong to the verified Video Library with a supported AI tracker profile.`);
+              bad.status = 400;
+              throw bad;
+            }
+            seenVideoIds.add(vidId);
+            nextVideos.push({
+              id: `assign-${baseTime}-${nextVideos.length}`,
+              patientId,
+              videoId: lib.id,
+              title: lib.title,
+              duration: lib.duration,
+              thumbnail: lib.thumbnail,
+              videoUrl: lib.videoUrl,
+              sets: Math.max(1, Number(item.sets) || 3),
+              reps: Math.max(1, Number(item.reps) || 10),
+              notes: item.notes !== undefined ? String(item.notes).trim() : (lib.instructions || null),
+              dateAssigned: todayDate,
+              status: 'active',
+              createdAt: new Date(baseTime - nextVideos.length * 1000).toISOString(),
+              video: { id: lib.id, trackerProfile: lib.trackerProfile, description: lib.description },
+            });
+          }
+          patient.activeVideos = nextVideos;
+          const logs = (patient.exerciseLogs || []).map(formatLogRecord);
+          return {
+            ...formatPatientRecord(patient),
+            sessionsCompleted: logs.length,
+            analytics: computeBackendAnalytics(logs),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('patient_updated', formatted);
+        return res.json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('Error allotting patient exercises:', error);
     res.status(500).json({ error: 'Failed to update patient exercise allotment.' });
   }
@@ -610,6 +910,20 @@ export const deleteAdminPatient = async (req, res) => {
 
     res.json({ message: 'Patient permanently deleted.', id });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const found = await mutateLocalStore((db) => {
+        const exists = db.patients.some((p) => p.id === id);
+        if (!exists) return false;
+        db.patients = db.patients.filter((p) => p.id !== id);
+        return true;
+      });
+      if (!found) return res.status(404).json({ error: 'Patient not found.' });
+      markSeededPatientDeleted(id);
+      const io = req.app.get('io');
+      if (io) io.emit('patient_deleted', { id });
+      return res.json({ message: 'Patient permanently deleted.', id });
+    }
     console.error('Error deleting patient:', error);
     res.status(500).json({ error: 'Failed to delete patient.' });
   }
@@ -719,6 +1033,66 @@ export const createLibraryVideo = async (req, res) => {
 
     res.status(201).json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const {
+        title,
+        videoUrl,
+        thumbnail,
+        duration = '2:00',
+        sourceType = 'embed',
+        detectorKey,
+        trackerProfile,
+        trackingMode,
+        exerciseKey,
+        defaultSets = 3,
+        defaultReps = 10,
+        instructions = '',
+        category = 'Upper-Body Rehabilitation',
+        allocatedDoctorIds = [],
+        isActive = true,
+      } = req.body;
+      if (!title?.trim() || !videoUrl?.trim()) {
+        return res.status(400).json({ error: 'Exercise Title and Video Source (MP4 or embed URL) are required.' });
+      }
+      const resolvedTrackerProfile = canonicalizeTrackerProfile(detectorKey || trackerProfile || trackingMode || exerciseKey);
+      if (!resolvedTrackerProfile || !VERIFIED_TRACKER_PROFILE_SET.has(resolvedTrackerProfile)) {
+        return res.status(400).json({
+          error: `Linked MediaPipe AI Tracker Profile must be one of: ${VERIFIED_TRACKER_PROFILES.join(', ')}.`,
+        });
+      }
+      if (isGymOrLegacyMedia({ title, videoUrl })) {
+        return res.status(400).json({
+          error: 'Gym/bodybuilding fitness videos are prohibited. Only clinical upper-body PT demonstration media may be added.',
+        });
+      }
+      const ytMatch = String(videoUrl).match(/(?:embed\/|shorts\/|[?&]v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+      const resolvedThumb = ytMatch?.[1]
+        ? `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`
+        : String(thumbnail || '').trim() || VERIFIED_VIDEO_CATALOG[0].thumbnail;
+      const formatted = await mutateLocalStore((db) => {
+        const created = {
+          id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          title: String(title).trim(),
+          videoUrl: String(videoUrl).trim(),
+          thumbnail: resolvedThumb,
+          duration: String(duration || '2:00').trim(),
+          sourceType: sourceType === 'mp4' || String(videoUrl).startsWith('/uploads/') ? 'mp4' : 'embed',
+          trackerProfile: resolvedTrackerProfile,
+          defaultSets: Math.max(1, Number(defaultSets) || 3),
+          defaultReps: Math.max(1, Number(defaultReps) || 10),
+          instructions: String(instructions || '').trim(),
+          category: String(category || 'Upper-Body Rehabilitation').trim(),
+          description: serializeVideoMetaDescription(resolvedTrackerProfile, allocatedDoctorIds),
+          isActive: Boolean(isActive),
+          createdAt: new Date().toISOString(),
+        };
+        db.videos.push(created);
+        return formatLibraryVideo(created);
+      });
+      const io = req.app.get('io');
+      if (io) io.emit('video_library_updated', { action: 'created', video: formatted });
+      return res.status(201).json(formatted);
+    }
     console.error('Error creating library video:', error);
     res.status(500).json({ error: 'Failed to create video in Hospital Video Library.' });
   }
@@ -819,6 +1193,59 @@ export const updateLibraryVideo = async (req, res) => {
 
     res.json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const { title, videoUrl, thumbnail, duration, sourceType, detectorKey, trackerProfile, trackingMode, exerciseKey, defaultSets, defaultReps, instructions, category, allocatedDoctorIds, isActive } = req.body;
+      if (PROTECTED_DEFAULT_EXERCISE_IDS.has(id) && isActive === false) {
+        return res.status(403).json({
+          error: 'Core default clinical exercises are permanently protected and cannot be deactivated.',
+        });
+      }
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          const idx = db.videos.findIndex((v) => v.id === id);
+          if (idx === -1) {
+            const nf = new Error('Library video not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const existing = db.videos[idx];
+          const requestedTracker = detectorKey ?? trackerProfile ?? trackingMode ?? exerciseKey;
+          const resolvedTracker = requestedTracker !== undefined ? canonicalizeTrackerProfile(requestedTracker) : undefined;
+          const nextTracker = resolvedTracker ?? existing.trackerProfile;
+          const existingMeta = parseVideoMetaDescription(existing.description);
+          const nextAlloc = PROTECTED_DEFAULT_EXERCISE_IDS.has(id)
+            ? []
+            : allocatedDoctorIds !== undefined
+              ? (Array.isArray(allocatedDoctorIds) ? [...new Set(allocatedDoctorIds.map((d) => String(d).trim()).filter(Boolean))] : [])
+              : existingMeta.allocatedDoctorIds;
+          const nextUrl = videoUrl !== undefined ? String(videoUrl).trim() : existing.videoUrl;
+          const ytUpdateMatch = String(nextUrl || '').match(/(?:embed\/|shorts\/|[?&]v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+          const updated = {
+            ...existing,
+            ...(title !== undefined && { title: String(title).trim() }),
+            ...(videoUrl !== undefined && { videoUrl: nextUrl }),
+            ...(ytUpdateMatch?.[1] ? { thumbnail: `https://img.youtube.com/vi/${ytUpdateMatch[1]}/hqdefault.jpg` } : thumbnail !== undefined && { thumbnail: String(thumbnail).trim() }),
+            ...(duration !== undefined && { duration: String(duration).trim() }),
+            ...(sourceType !== undefined && { sourceType }),
+            ...(resolvedTracker !== undefined && { trackerProfile: resolvedTracker }),
+            description: serializeVideoMetaDescription(nextTracker, nextAlloc),
+            ...(defaultSets !== undefined && { defaultSets: Math.max(1, Number(defaultSets) || 3) }),
+            ...(defaultReps !== undefined && { defaultReps: Math.max(1, Number(defaultReps) || 10) }),
+            ...(instructions !== undefined && { instructions: String(instructions).trim() }),
+            ...(category !== undefined && { category: String(category).trim() }),
+            ...(isActive !== undefined && !PROTECTED_DEFAULT_EXERCISE_IDS.has(id) && { isActive: Boolean(isActive) }),
+          };
+          db.videos[idx] = updated;
+          return formatLibraryVideo(updated);
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('video_library_updated', { action: 'updated', video: formatted });
+        return res.json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
     console.error('Error updating library video:', error);
     res.status(500).json({ error: 'Failed to update library video.' });
   }
@@ -866,6 +1293,19 @@ export const reorderLibraryVideos = async (req, res) => {
 
     res.json(formattedList);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const orderedIds = Array.isArray(req.body?.orderedIds)
+        ? req.body.orderedIds.map((id) => String(id).trim()).filter(Boolean)
+        : [];
+      const formattedList = await mutateLocalStore((db) => {
+        const orderIndex = new Map(orderedIds.map((id, idx) => [id, idx]));
+        db.videos.sort((a, b) => (orderIndex.get(a.id) ?? 9999) - (orderIndex.get(b.id) ?? 9999));
+        return sortLibraryTwoTier(db.videos.map(formatLibraryVideo));
+      });
+      const io = req.app.get('io');
+      if (io) io.emit('video_library_updated', { action: 'reordered', videos: formattedList });
+      return res.json(formattedList);
+    }
     console.error('Error reordering library videos:', error);
     res.status(500).json({ error: 'Failed to reorder clinical video library.' });
   }
@@ -891,6 +1331,25 @@ export const deleteLibraryVideo = async (req, res) => {
 
     res.json({ message: 'Video removed from Hospital Video Library.', id });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      if (PROTECTED_DEFAULT_EXERCISE_IDS.has(id)) {
+        return res.status(403).json({
+          error: 'Core default clinical exercises are permanently protected and cannot be removed.',
+        });
+      }
+      const found = await mutateLocalStore((db) => {
+        const exists = db.videos.some((v) => v.id === id);
+        if (!exists) return false;
+        db.videos = db.videos.filter((v) => v.id !== id);
+        return true;
+      });
+      if (!found) return res.status(404).json({ error: 'Library video not found.' });
+      markSeededVideoDeleted(id);
+      const io = req.app.get('io');
+      if (io) io.emit('video_library_updated', { action: 'deleted', id });
+      return res.json({ message: 'Video removed from Hospital Video Library.', id });
+    }
     console.error('Error deleting library video:', error);
     res.status(500).json({ error: 'Failed to remove library video.' });
   }

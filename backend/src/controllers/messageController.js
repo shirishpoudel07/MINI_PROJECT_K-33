@@ -1,4 +1,6 @@
 import prisma from '../prisma.js';
+import { isDbConnectionError } from '../utils/dbFallback.js';
+import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
 export function generateDoctorReply(patientText, patientCondition = 'Rehabilitation') {
   const text = (patientText || '').toLowerCase();
@@ -100,6 +102,11 @@ export const getPatientMessages = async (req, res) => {
     });
     res.json(messages);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const store = await readLocalStore();
+      const pat = store.patients.find((p) => p.id === req.params.id);
+      return res.json(pat?.messages || []);
+    }
     console.error('Error fetching messages:', error);
     res.status(500).json({ error: 'Failed to fetch messages' });
   }
@@ -189,6 +196,44 @@ export const sendMessage = async (req, res) => {
 
     res.status(201).json(message);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id: patientId } = req.params;
+      const { sender = 'doctor', text, videoUrl = null, thumbnail = null, title = null } = req.body;
+      if (!text && !videoUrl) return res.status(400).json({ error: 'Message text or video is required' });
+      const messageId = req.body.id || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const trimmedText = (text || '').trim();
+      const message = await mutateLocalStore((db) => {
+        const pat = db.patients.find((p) => p.id === patientId);
+        if (!pat) return null;
+        pat.messages = pat.messages || [];
+        const existing = pat.messages.find((m) => m.id === messageId);
+        if (existing) return existing;
+        const created = {
+          id: messageId,
+          patientId,
+          sender,
+          sender_id: sender === 'doctor' ? 'doctor' : patientId,
+          receiver_id: sender === 'doctor' ? patientId : 'doctor',
+          text: trimmedText,
+          message_text: trimmedText,
+          videoUrl,
+          thumbnail,
+          title,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAt: new Date().toISOString(),
+        };
+        pat.messages.push(created);
+        return created;
+      });
+      if (!message) return res.status(404).json({ error: 'Patient not found' });
+      const io = req.app.get('io');
+      if (io) {
+        io.to(`patient-${patientId}`).emit('new_message', message);
+        io.to('therapist-room').emit('new_message', message);
+        io.emit('global_message', { patientId, message });
+      }
+      return res.status(201).json(message);
+    }
     console.error('Error sending message:', error);
     res.status(500).json({ error: 'Failed to send message' });
   }

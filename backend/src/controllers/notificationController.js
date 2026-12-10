@@ -1,6 +1,8 @@
 import prisma from '../prisma.js';
 import { isGymOrLegacyMedia } from './videoController.js';
 import { parsePainNotification } from '../../../src/utils/painAnalytics.js';
+import { isDbConnectionError } from '../utils/dbFallback.js';
+import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
 const formatNotificationResponse = (n) => {
   if (!n) return n;
@@ -39,6 +41,16 @@ export const getNotifications = async (req, res) => {
     const cleaned = notifications.filter((n) => !isGymOrLegacyMedia(n));
     res.json(cleaned.map(formatNotificationResponse));
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { patientId, unreadOnly, audience, type } = req.query;
+      const store = await readLocalStore();
+      let list = (store.notifications || []).filter((n) => !isGymOrLegacyMedia(n));
+      if (patientId) list = list.filter((n) => n.patientId === String(patientId));
+      if (unreadOnly === 'true') list = list.filter((n) => n.isUnread);
+      if (type) list = list.filter((n) => n.type === String(type));
+      if (audience === 'doctor') list = list.filter((n) => !['plan_updated', 'plan'].includes(n.type));
+      return res.json(list.map(formatNotificationResponse));
+    }
     console.error('Error fetching notifications:', error);
     res.status(500).json({ error: 'Failed to fetch notifications' });
   }
@@ -58,6 +70,18 @@ export const markAsRead = async (req, res) => {
     }
     res.json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const updated = await mutateLocalStore((db) => {
+        const idx = (db.notifications || []).findIndex((n) => n.id === req.params.id);
+        if (idx === -1) return null;
+        db.notifications[idx].isUnread = false;
+        return formatNotificationResponse(db.notifications[idx]);
+      });
+      if (!updated) return res.status(404).json({ error: 'Notification not found' });
+      const io = req.app.get('io');
+      if (io) io.emit('notification_read', updated);
+      return res.json(updated);
+    }
     console.error('Error marking notification as read:', error);
     res.status(500).json({ error: 'Failed to update notification' });
   }
@@ -78,6 +102,17 @@ export const markAllAsRead = async (req, res) => {
     });
     res.json({ message: 'All notifications marked as read' });
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { patientId, audience } = req.query;
+      await mutateLocalStore((db) => {
+        for (const n of db.notifications || []) {
+          if (patientId && n.patientId !== String(patientId)) continue;
+          if (audience === 'doctor' && ['plan_updated', 'plan'].includes(n.type)) continue;
+          n.isUnread = false;
+        }
+      });
+      return res.json({ message: 'All notifications marked as read' });
+    }
     console.error('Error marking all notifications as read:', error);
     res.status(500).json({ error: 'Failed to update notifications' });
   }
@@ -153,6 +188,35 @@ export const createNotification = async (req, res) => {
 
     res.status(201).json(formatted);
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { patientId, patientName, patientCondition, doctorName, title, message, type = 'plan_updated', time = 'Just now', isRead = false, createdAt } = req.body;
+      if (!message || !String(message).trim()) return res.status(400).json({ error: 'Notification message is required' });
+      const formatted = await mutateLocalStore((db) => {
+        const pat = patientId ? db.patients.find((p) => p.id === String(patientId)) : null;
+        const resolvedTitle = title || (doctorName ? `Care Plan Update from ${doctorName}` : 'Care Plan Updated');
+        const resolvedCondition = type === 'plan_updated' && doctorName ? String(doctorName) : (patientCondition || null);
+        const created = {
+          id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          patientId: patientId ? String(patientId) : null,
+          patientName: patientName || pat?.name || null,
+          patientCondition: resolvedCondition,
+          title: resolvedTitle,
+          message: String(message).trim(),
+          type: String(type),
+          time,
+          isUnread: !isRead,
+          createdAt: createdAt || new Date().toISOString(),
+        };
+        db.notifications = [created, ...(db.notifications || [])];
+        return formatNotificationResponse({ ...created, ...(doctorName ? { doctorName: String(doctorName) } : {}) });
+      });
+      const io = req.app.get('io');
+      if (io) {
+        io.emit('new_notification', formatted);
+        if (formatted.patientId) io.to(`patient-${formatted.patientId}`).emit('plan_notification', formatted);
+      }
+      return res.status(201).json(formatted);
+    }
     console.error('Error creating notification:', error);
     res.status(500).json({ error: 'Failed to create notification' });
   }
