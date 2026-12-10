@@ -1,10 +1,9 @@
 import React from 'react';
 
 /**
- * Arctic Frost - Aura Gradient Background
- * Category: aura | Theme: light
- * Backdrop: #faf8f2 (on body/page wrapper)
- * 2 layered linear gradients with multiply blend mode
+ * Ice Sheet - 4-Layer Aura Gradient Background
+ * Base Backdrop: #faf8f2 (on body)
+ * Transparent 4-layer CSS blend-mode stack behind z-index: 1 content wrapper
  */
 export default function AuraBackground({ className = '', style = {}, children, isFixed = false }) {
   if (isFixed) {
@@ -14,10 +13,10 @@ export default function AuraBackground({ className = '', style = {}, children, i
         aria-hidden="true"
         style={style}
       >
-        {/* Layer 1 - multiply */}
         <div className="aura-layer-1" aria-hidden="true" />
-        {/* Layer 2 - multiply */}
         <div className="aura-layer-2" aria-hidden="true" />
+        <div className="aura-layer-3" aria-hidden="true" />
+        <div className="aura-layer-4" aria-hidden="true" />
       </div>
     );
   }
@@ -26,22 +25,20 @@ export default function AuraBackground({ className = '', style = {}, children, i
     <div
       className={`aura-bg relative min-h-screen ${className}`}
       style={{
-        overflow: 'hidden',
+        overflowX: 'hidden',
         ...style
       }}
     >
-      {/* Layer 1 - multiply */}
       <div className="aura-layer-1" aria-hidden="true" />
-      {/* Layer 2 - multiply */}
       <div className="aura-layer-2" aria-hidden="true" />
+      <div className="aura-layer-3" aria-hidden="true" />
+      <div className="aura-layer-4" aria-hidden="true" />
 
-      {/* Real content sitting above the layers */}
       {children && (
-        <div className="relative z-10 w-full h-full flex flex-col">
+        <div className="relative z-[1] w-full h-full flex flex-col">
           {children}
         </div>
       )}
     </div>
   );
 }
-

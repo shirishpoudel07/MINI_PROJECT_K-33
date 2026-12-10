@@ -1,18 +1,21 @@
 import { Router } from 'express';
-import { 
-  getPatients, 
-  getPatientById, 
-  createPatient, 
-  updatePatient, 
+import {
+  getPatients,
+  getPatientById,
+  createPatient,
+  updatePatient,
   deletePatient,
-  completeExercise
+  completeExercise,
+  loginPatient,
 } from '../controllers/patientController.js';
 import { assignVideoToPatient } from '../controllers/assignmentController.js';
+import { allotPatientExercises } from '../controllers/adminController.js';
 import { getPatientMessages, sendMessage } from '../controllers/messageController.js';
 
 const router = Router();
 
-// Patient CRUD
+// Patient auth & CRUD
+router.post('/login', loginPatient);
 router.get('/', getPatients);
 router.post('/', createPatient);
 router.get('/:id', getPatientById);
@@ -21,6 +24,7 @@ router.delete('/:id', deletePatient);
 
 // Nested resource: Exercises / Assignments
 router.post('/:id/assignments', assignVideoToPatient);
+router.put('/:id/exercises', allotPatientExercises);
 router.post('/:id/complete-exercise', completeExercise);
 
 // Nested resource: Messages / Chat
@@ -28,4 +32,3 @@ router.get('/:id/messages', getPatientMessages);
 router.post('/:id/messages', sendMessage);
 
 export default router;
-

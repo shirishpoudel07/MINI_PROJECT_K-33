@@ -12,6 +12,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { initialVerifiedDoctors } from '../data/doctorData';
+import { loginDoctor } from '../api/client';
 
 export default function DoctorLoginModal({
   isOpen,
@@ -34,25 +35,37 @@ export default function DoctorLoginModal({
   const [regSpecialty, setRegSpecialty] = useState('Orthopedic Physical Therapy & Joint Arthroplasty');
   const [regLicense, setRegLicense] = useState('MD-PT-94821');
   const [regEmail, setRegEmail] = useState('');
-  const [regPin, setRegPin] = useState('1234');
+  const [regPin, setRegPin] = useState('');
   const [regError, setRegError] = useState('');
 
   if (!isOpen) return null;
 
   const selectedDoctor = verifiedDoctors.find(d => d.id === selectedDoctorId) || verifiedDoctors[0];
 
-  const handleDoctorLogin = (e) => {
+  const handleDoctorLogin = async (e) => {
     e.preventDefault();
     setLoginError('');
 
-    const targetPin = selectedDoctor.pin || '1234';
-    if (enteredPin.trim() !== targetPin && enteredPin.trim() !== '1234') {
-      setLoginError('Incorrect PIN code. Default clinical demo PIN is 1234.');
+    const secret = enteredPin.trim();
+    if (!secret) {
+      setLoginError('Please enter your clinician PIN.');
       return;
     }
 
-    onLoginSuccess(selectedDoctor);
-    onClose();
+    try {
+      const response = await loginDoctor({
+        identifier: selectedDoctor?.email || selectedDoctor?.id,
+        password: secret,
+      });
+      if (response?.doctor) {
+        onLoginSuccess(response.doctor);
+        onClose();
+        return;
+      }
+      setLoginError('Invalid clinician PIN.');
+    } catch (err) {
+      setLoginError(err.message || 'Unable to verify clinician PIN right now.');
+    }
   };
 
   const handleRegisterDoctor = (e) => {
@@ -71,6 +84,10 @@ export default function DoctorLoginModal({
       setRegError('Please enter your primary medical specialty.');
       return;
     }
+    if (!regPin.trim() || regPin.trim().length < 4) {
+      setRegError('Please set a security PIN of at least 4 characters.');
+      return;
+    }
 
     const short = regName.split(',')[0].trim();
     const newDoctor = {
@@ -86,7 +103,7 @@ export default function DoctorLoginModal({
       license: regLicense.trim() || 'CLIN-LIC-2026',
       npi: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
       avatar: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-      pin: regPin.trim() || '1234',
+      pin: regPin.trim(),
       specialties: [regSpecialty.trim()]
     };
 
@@ -220,14 +237,9 @@ export default function DoctorLoginModal({
 
             {/* Security PIN Code Input */}
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                  Clinician Security PIN
-                </label>
-                <span className="text-[11px] text-sky-600 font-semibold bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
-                  Demo PIN: 1234
-                </span>
-              </div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Clinician Security PIN
+              </label>
               <div className="relative">
                 <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
@@ -370,7 +382,7 @@ export default function DoctorLoginModal({
                   maxLength={6}
                   value={regPin}
                   onChange={(e) => setRegPin(e.target.value)}
-                  placeholder="e.g., 1234"
+                  placeholder="Choose a 4–6 digit PIN"
                   className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-gray-200 focus:border-sky-500 rounded-xl text-xs outline-hidden transition-all text-gray-900 font-mono tracking-widest"
                 />
               </div>

@@ -212,7 +212,7 @@ export default function PlanOfVideosModal({
                           <video
                             ref={activeVideoRef}
                             key={`player-${video.id}`}
-                            src={video.localVideoUrl || video.videoUrl || '/videos/shoulder-abduction.mp4'}
+                            src={video.localVideoUrl || video.videoUrl || ''}
                             autoPlay
                             loop
                             muted={isMuted}

@@ -1,7 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AlertCircle, Clock, CheckCircle2, MessageSquare, Video, Calendar, ArrowRight, Activity, Users, TrendingUp, PlayCircle, Stethoscope, LogOut } from 'lucide-react';
 import { fetchDashboardSummary } from '../api/client';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
+import { computePatientAnalytics, toLocalDateKey } from '../utils/workoutAnalytics';
+import { resolveClinicalMediaForExercise } from '../data/verifiedExercises';
+import { getStoredVideoLibrary } from '../utils/adminStore';
 
 export default function Dashboard({ 
   patients = [], 
@@ -13,7 +16,6 @@ export default function Dashboard({
 }) {
   const [isPlayingVideo, setIsPlayingVideo] = useState(false);
   const [dbSummary, setDbSummary] = useState(null);
-  const dashboardVideoRef = useRef(null);
 
   useEffect(() => {
     fetchDashboardSummary()
@@ -24,19 +26,23 @@ export default function Dashboard({
   // Filter patients assigned strictly to the currently active doctor
   const myAssignedPatients = patients.filter(p => isPatientAssignedToDoctor(p, doctor));
   const activeCohort = myAssignedPatients;
+  const cohortWithAnalytics = activeCohort.map(p => ({
+    patient: p,
+    analytics: computePatientAnalytics(p),
+  }));
   const totalPatients = activeCohort.length;
-  const avgAdherence = totalPatients > 0 
-    ? Math.round(activeCohort.reduce((sum, p) => sum + (p.adherenceScore || 0), 0) / totalPatients) 
+  const avgAdherence = totalPatients > 0
+    ? Math.round(cohortWithAnalytics.reduce((sum, item) => sum + item.analytics.consistencyPct, 0) / totalPatients)
     : 0;
 
-  // Real items needing clinician attention for this specific doctor's cohort
+  // Real items needing clinician attention strictly from workout consistency & unread messages
   const realAttentionItems = [];
-  activeCohort.forEach(p => {
-    if (p.adherenceScore < 60) {
+  cohortWithAnalytics.forEach(({ patient: p, analytics }) => {
+    if (analytics.hasLogs && analytics.consistencyPct < 50) {
       realAttentionItems.push({
         id: p.id,
         name: p.name,
-        reason: `Low Adherence (${p.adherenceScore}%) - Missed protocol`,
+        reason: `Low Weekly Consistency (${analytics.consistencyPct}%) - Missed protocol days`,
         time: 'Needs Follow-up',
         type: 'alert'
       });
@@ -58,21 +64,30 @@ export default function Dashboard({
 
   const needsAttention = realAttentionItems.slice(0, 5);
 
-  const todaySchedule = dbSummary?.todaySchedule?.length > 0 ? dbSummary.todaySchedule : [
-    { id: 1, name: primaryName, type: 'Telehealth Evaluation & ROM Check', time: '10:00 AM', status: 'upcoming' },
-    ...(patients.length > 1 ? [
-      { id: 2, name: patients[1].name, type: 'Progress Review', time: '1:30 PM', status: 'upcoming' }
-    ] : [])
-  ];
+  const todaySchedule = dbSummary?.todaySchedule?.length > 0 ? dbSummary.todaySchedule : [];
 
-  const totalExercisesAssigned = patients.reduce((sum, p) => sum + (p.activeVideos?.length || 0), 0);
+  const totalExercisesAssigned = activeCohort.reduce((sum, p) => sum + (p.activeVideos?.length || 0), 0);
 
-  const activityFeed = dbSummary?.activityFeed?.length > 0 
-    ? dbSummary.activityFeed 
-    : [
-        { id: 1, text: `${primaryName} completed Supine Heel Slides with 95% AI form accuracy`, time: '15 mins ago', type: 'exercise' },
-        { id: 2, text: `${primaryName} reached a ${primaryPatient?.consistencyStreak || 14}-day streak under Dr. Alex`, time: 'Today', type: 'milestone' }
-      ];
+  // Real workout session activity feed computed strictly from patients' actual workout logs
+  const [todayKey] = useState(() => toLocalDateKey());
+  const realWorkoutEvents = cohortWithAnalytics
+    .flatMap(({ patient: p, analytics }) =>
+      analytics.logs.map((log) => ({
+        id: log.id,
+        text: `${p.name} logged ${log.repsCompleted} reps of "${log.title}"`,
+        time: log.date === todayKey ? 'Today' : log.date,
+        completedAt: log.completedAt,
+        type: 'exercise',
+      }))
+    )
+    .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())
+    .slice(0, 8);
+
+  const activityFeed = realWorkoutEvents;
+  const featuredClinicalMedia = resolveClinicalMediaForExercise(
+    'shoulder_abduction',
+    getStoredVideoLibrary()
+  );
 
   return (
     <div className="flex-1 overflow-y-auto bg-transparent p-6 md:p-8 animate-fade-in relative">
@@ -148,9 +163,9 @@ export default function Dashboard({
         {/* Key Metrics Stats */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 animate-slide-up" style={{ animationDelay: '100ms' }}>
           {[
-            { label: 'Active Cohort Patients', value: totalPatients.toString(), icon: Users, color: 'text-white', bg: 'bg-gradient-to-tr from-blue-600 to-indigo-600 shadow-md shadow-blue-500/25', trend: 'Live from SQLite DB' },
-            { label: 'Cohort Adherence Rate', value: `${avgAdherence}%`, icon: Activity, color: 'text-white', bg: 'bg-gradient-to-tr from-sky-500 to-blue-600 shadow-md shadow-sky-500/25', trend: 'Calculated dynamically' },
-            { label: 'Active Routines Prescribed', value: totalExercisesAssigned.toString(), icon: TrendingUp, color: 'text-white', bg: 'bg-gradient-to-tr from-cyan-500 to-sky-600 shadow-md shadow-cyan-500/25', trend: 'Prescription catalog' }
+            { label: 'Active Cohort Patients', value: totalPatients.toString(), icon: Users, color: 'text-white', bg: 'bg-gradient-to-tr from-blue-600 to-indigo-600 shadow-md shadow-blue-500/25', trend: 'Assigned patients' },
+            { label: 'Weekly Consistency Avg', value: `${avgAdherence}%`, icon: Activity, color: 'text-white', bg: 'bg-gradient-to-tr from-sky-500 to-blue-600 shadow-md shadow-sky-500/25', trend: 'From real workout logs' },
+            { label: 'Active Routines Prescribed', value: totalExercisesAssigned.toString(), icon: TrendingUp, color: 'text-white', bg: 'bg-gradient-to-tr from-cyan-500 to-sky-600 shadow-md shadow-cyan-500/25', trend: 'Verified upper-body plans' }
           ].map((stat, i) => (
             <div key={i} className="glass-panel p-5 rounded-2xl flex items-start justify-between group hover:-translate-y-1 hover:border-sky-300 transition-all duration-300">
               <div>
@@ -230,36 +245,39 @@ export default function Dashboard({
                   </div>
                   <h2 className="text-base font-bold text-slate-800 tracking-tight">Today's Schedule</h2>
                 </div>
-                <button className="text-xs font-bold text-sky-600 hover:text-sky-700 bg-sky-50 hover:bg-sky-100 px-3 py-1 rounded-full transition-colors cursor-pointer">
-                  View Full
-                </button>
               </div>
               <ul className="divide-y divide-slate-100 p-2">
-                {todaySchedule.map((apt) => (
-                  <li key={apt.id} className="p-4 flex items-center space-x-5 hover:bg-slate-50/80 rounded-xl transition-colors group cursor-pointer">
-                    <div className="w-20 text-center shrink-0 bg-white shadow-sm border border-slate-100 rounded-xl py-2 group-hover:border-sky-200 transition-colors">
-                      <p className="text-sm font-extrabold text-slate-800">{apt.time.split(' ')[0]}</p>
-                      <p className="text-[10px] uppercase text-sky-600 font-bold">{apt.time.split(' ')[1]}</p>
-                    </div>
-                    <div className="flex-1">
-                      <p className="text-base font-bold text-slate-800 group-hover:text-sky-600 transition-colors">{apt.name}</p>
-                      <div className="flex items-center text-sm text-slate-500 mt-1.5 font-medium">
-                        {apt.type.includes('Telehealth') ? (
-                          <span className="flex items-center bg-blue-50 text-blue-600 px-2 py-0.5 rounded-md text-xs">
-                            <Video size={14} className="mr-1.5" /> {apt.type}
-                          </span>
-                        ) : (
-                          <span className="flex items-center bg-purple-50 text-purple-600 px-2 py-0.5 rounded-md text-xs">
-                            <Clock size={14} className="mr-1.5" /> {apt.type}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="w-10 h-10 rounded-full border-2 border-slate-200 flex items-center justify-center text-slate-300 group-hover:border-sky-500 group-hover:text-sky-500 transition-all bg-white">
-                      <CheckCircle2 size={20} />
-                    </div>
+                {todaySchedule.length === 0 ? (
+                  <li className="p-6 text-center text-xs text-slate-400">
+                    No telehealth appointments scheduled today.
                   </li>
-                ))}
+                ) : (
+                  todaySchedule.map((apt) => (
+                    <li key={apt.id} className="p-4 flex items-center space-x-5 hover:bg-slate-50/80 rounded-xl transition-colors group cursor-pointer">
+                      <div className="w-20 text-center shrink-0 bg-white shadow-sm border border-slate-100 rounded-xl py-2 group-hover:border-sky-200 transition-colors">
+                        <p className="text-sm font-extrabold text-slate-800">{apt.time.split(' ')[0]}</p>
+                        <p className="text-[10px] uppercase text-sky-600 font-bold">{apt.time.split(' ')[1]}</p>
+                      </div>
+                      <div className="flex-1">
+                        <p className="text-base font-bold text-slate-800 group-hover:text-sky-600 transition-colors">{apt.name}</p>
+                        <div className="flex items-center text-sm text-slate-500 mt-1.5 font-medium">
+                          {apt.type.includes('Telehealth') ? (
+                            <span className="flex items-center bg-blue-50 text-blue-600 px-2 py-0.5 rounded-md text-xs">
+                              <Video size={14} className="mr-1.5" /> {apt.type}
+                            </span>
+                          ) : (
+                            <span className="flex items-center bg-purple-50 text-purple-600 px-2 py-0.5 rounded-md text-xs">
+                              <Clock size={14} className="mr-1.5" /> {apt.type}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="w-10 h-10 rounded-full border-2 border-slate-200 flex items-center justify-center text-slate-300 group-hover:border-sky-500 group-hover:text-sky-500 transition-all bg-white">
+                        <CheckCircle2 size={20} />
+                      </div>
+                    </li>
+                  ))
+                )}
               </ul>
             </div>
           </div>
@@ -273,27 +291,33 @@ export default function Dashboard({
                 </h2>
               </div>
               <div className="p-6 relative flex-1 flex flex-col">
-                {/* Timeline line */}
-                <div className="absolute top-8 bottom-24 left-8 w-[2px] bg-gradient-to-b from-sky-200 to-slate-200 rounded-full"></div>
-                
-                <ul className="space-y-8 relative flex-1">
-                  {activityFeed.map((activity, index) => (
-                    <li key={activity.id} className="flex items-start group">
-                      <div className={`w-4 h-4 rounded-full border-4 shrink-0 mt-1 z-10 transition-transform group-hover:scale-125 duration-300 ${index === 0 ? 'bg-sky-500 border-sky-100 shadow-[0_0_10px_rgba(14,165,233,0.5)]' : 'bg-white border-slate-300 group-hover:border-sky-400'}`}>
-                      </div>
-                      <div className="ml-5 bg-white/60 p-3 rounded-xl border border-slate-100 shadow-sm group-hover:shadow-md group-hover:border-sky-100 transition-all flex-1">
-                        <p className="text-sm font-semibold text-slate-700 leading-tight group-hover:text-slate-900 transition-colors">{activity.text}</p>
-                        <p className="text-xs text-slate-400 font-semibold mt-2 flex items-center">
-                          <Clock size={10} className="mr-1" /> {activity.time}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-                
-                <button className="w-full mt-8 py-3 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-50 hover:border-slate-300 hover:text-slate-800 transition-all shadow-sm">
-                  Load More Activity
-                </button>
+                {activityFeed.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-8">
+                    <Activity className="text-slate-300 mb-2" size={28} />
+                    <p className="text-xs font-bold text-slate-700">No sessions logged yet</p>
+                    <p className="text-[11px] text-slate-400 mt-1 max-w-[220px]">
+                      Real workout completions will appear here as patients finish MediaPipe sessions.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="absolute top-8 bottom-8 left-8 w-[2px] bg-gradient-to-b from-sky-200 to-slate-200 rounded-full"></div>
+                    <ul className="space-y-6 relative flex-1">
+                      {activityFeed.map((activity, index) => (
+                        <li key={activity.id} className="flex items-start group">
+                          <div className={`w-4 h-4 rounded-full border-4 shrink-0 mt-1 z-10 transition-transform group-hover:scale-125 duration-300 ${index === 0 ? 'bg-sky-500 border-sky-100 shadow-[0_0_10px_rgba(14,165,233,0.5)]' : 'bg-white border-slate-300 group-hover:border-sky-400'}`}>
+                          </div>
+                          <div className="ml-5 bg-white/60 p-3 rounded-xl border border-slate-100 shadow-sm group-hover:shadow-md group-hover:border-sky-100 transition-all flex-1">
+                            <p className="text-sm font-semibold text-slate-700 leading-tight group-hover:text-slate-900 transition-colors">{activity.text}</p>
+                            <p className="text-xs text-slate-400 font-semibold mt-2 flex items-center">
+                              <Clock size={10} className="mr-1" /> {activity.time}
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               </div>
             </div>
 
@@ -305,8 +329,8 @@ export default function Dashboard({
                     <Video size={16} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-slate-800">Squat Rehabilitation Protocol</h3>
-                    <p className="text-[11px] text-slate-500">Real clinical exercise demonstration</p>
+                    <h3 className="text-sm font-bold text-slate-800">{featuredClinicalMedia.title}</h3>
+                    <p className="text-[11px] text-slate-500">Verified clinical PT demonstration</p>
                   </div>
                 </div>
                 {isPlayingVideo ? (
@@ -324,15 +348,12 @@ export default function Dashboard({
               
               <div className="relative bg-slate-950 aspect-video w-full overflow-hidden flex items-center justify-center group">
                 {isPlayingVideo ? (
-                  <video
-                    ref={dashboardVideoRef}
-                    src="/videos/shoulder-abduction.mp4"
-                    autoPlay
-                    loop
-                    playsInline
-                    controls
-                    onEnded={() => setIsPlayingVideo(false)}
-                    className="w-full h-full object-cover animate-fade-in"
+                  <iframe
+                    className="w-full h-full aspect-video"
+                    src={featuredClinicalMedia.videoUrl}
+                    title={featuredClinicalMedia.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
                   />
                 ) : (
                   <div 
@@ -340,8 +361,8 @@ export default function Dashboard({
                     className="relative w-full h-full cursor-pointer group/thumb select-none overflow-hidden"
                   >
                     <img 
-                      src="https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80"
-                      alt="Squat Rehabilitation Protocol"
+                      src={featuredClinicalMedia.thumbnail}
+                      alt={featuredClinicalMedia.title}
                       className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-500"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/40 group-hover/thumb:via-black/25 flex flex-col items-center justify-center transition-all">
@@ -352,7 +373,7 @@ export default function Dashboard({
                         Click to Run Exercise Video
                       </span>
                       <span className="text-[11px] text-slate-200 font-medium mt-1 drop-shadow">
-                        Squat Rehabilitation Protocol
+                        {featuredClinicalMedia.title}
                       </span>
                     </div>
                   </div>
@@ -360,13 +381,13 @@ export default function Dashboard({
 
                 <div className="absolute top-2.5 left-2.5 bg-black/75 backdrop-blur-md px-2 py-0.5 rounded text-[10px] font-semibold text-white pointer-events-none flex items-center shadow z-10">
                   <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${isPlayingVideo ? 'bg-sky-400 animate-pulse' : 'bg-blue-400'}`}></span>
-                  Squat Rehab Protocol • 1:45
+                  {featuredClinicalMedia.title} • {featuredClinicalMedia.duration || '2:00'}
                 </div>
               </div>
               
               <div className="p-4 bg-white/60 flex items-center justify-between">
                 <div>
-                  <h4 className="text-xs font-bold text-slate-800">{primaryName} • {primaryPatient?.condition || 'ACL Rehab Routine'}</h4>
+                  <h4 className="text-xs font-bold text-slate-800">{primaryName} • {primaryPatient?.condition || 'Upper-Body Rehabilitation'}</h4>
                   <p className="text-[10px] text-slate-500">Click video to watch form demonstration</p>
                 </div>
                 <button

@@ -2,30 +2,21 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Send, UserCheck, Paperclip, FileVideo, PlayCircle, CheckCheck, Maximize2, Minimize2, Sparkles, Dumbbell, Layers, ChevronRight } from 'lucide-react';
 import { getSocket } from '../api/client';
 import { sounds } from '../utils/soundEffects';
+import { resolveClinicalMediaForExercise, isGymOrLegacyVideo } from '../data/verifiedExercises';
+import { cleanClinicalMessages } from '../data/mockData';
+import { getStoredVideoLibrary } from '../utils/adminStore';
 
 function ChatMessageVideo({ videoUrl, thumbnail, title, sets, reps, notes, onOpenPlan }) {
-  const displayThumbnail = thumbnail ||
-    (videoUrl?.includes('heel-slides') ? 'https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?auto=format&fit=crop&w=800&q=80' :
-      videoUrl?.includes('quad-sets') ? 'https://images.unsplash.com/photo-1518611012118-696072aa579a?auto=format&fit=crop&w=800&q=80' :
-        videoUrl?.includes('pendulum') ? 'https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80' :
-          videoUrl?.includes('ankle-pumps') ? 'https://images.unsplash.com/photo-1518611012118-696072aa579a?auto=format&fit=crop&w=800&q=80' :
-            videoUrl?.includes('knee-extension') ? 'https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?auto=format&fit=crop&w=800&q=80' :
-              'https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?auto=format&fit=crop&w=800&q=80');
-
-  const displayTitle = title ||
-    (videoUrl?.includes('heel-slides') ? 'Supine Heel Slides on Mat' :
-      videoUrl?.includes('quad-sets') ? 'Quad Sets (Isometric Activation)' :
-        videoUrl?.includes('straight-leg') ? 'Straight Leg Raises (SLR)' :
-          videoUrl?.includes('pendulum') ? "Codman's Pendulum Exercises" :
-            videoUrl?.includes('ankle-pumps') ? 'Ankle Pumps & Edema Drainage' :
-              videoUrl?.includes('knee-extension') ? 'Seated Knee Extension (Long Arc Quads)' :
-                videoUrl?.includes('wall-slides') ? 'Assisted Wall Slides' :
-                  videoUrl?.includes('shoulder-rotation') ? 'Shoulder External Rotation Drill' :
-                    videoUrl?.includes('squat-rehab') ? 'Rehabilitation Shallow Squats' :
-                      'Physical Therapy Protocol');
+  const adminLib = getStoredVideoLibrary();
+  const clinicalMedia = resolveClinicalMediaForExercise({ title, videoUrl }, adminLib);
+  const displayThumbnail =
+    thumbnail && !isGymOrLegacyVideo({ thumbnail })
+      ? thumbnail
+      : clinicalMedia.thumbnail;
+  const displayTitle = title && !isGymOrLegacyVideo({ title }) ? title : clinicalMedia.title;
 
   return (
-    <div className="mb-2.5 max-w-sm w-full rounded-2xl overflow-hidden shadow-sm border border-slate-700 bg-slate-900 text-white select-none group">
+    <div className="mb-2.5 max-w-full sm:max-w-sm w-full min-w-0 rounded-2xl overflow-hidden shadow-sm border border-slate-700 bg-slate-900 text-white select-none group">
       {/* Plan Header Banner */}
       <div className="px-3 py-1.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
@@ -76,7 +67,7 @@ function ChatMessageVideo({ videoUrl, thumbnail, title, sets, reps, notes, onOpe
 
       {/* Clinical Notes (if prescribed) */}
       {notes && (
-        <div className="px-3 py-1.5 bg-slate-950/80 border-t border-slate-800 text-xs text-slate-300 italic">
+        <div className="px-3 py-1.5 bg-slate-950/80 border-t border-slate-800 text-xs text-slate-300 italic break-words [overflow-wrap:anywhere]">
           "{notes}"
         </div>
       )}
@@ -152,7 +143,7 @@ export default function ChatInterface({
         result.push(m);
       }
     }
-    return result;
+    return cleanClinicalMessages(result, getStoredVideoLibrary());
   }, [patient, liveMessagesByPatient]);
 
   const scrollToBottom = () => {
@@ -385,11 +376,12 @@ export default function ChatInterface({
 
   const handleAttachVideo = () => {
     if (!patient?.id) return;
+    const clinicalFallback = resolveClinicalMediaForExercise('shoulder_abduction', getStoredVideoLibrary());
     const firstVideo = patient?.activeVideos?.[0] || {
-      title: 'Seated Active Shoulder Abduction',
-      youtubeId: 'F_e3U4-Hbr8',
-      videoUrl: 'https://www.youtube.com/embed/F_e3U4-Hbr8',
-      thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg'
+      title: clinicalFallback.title,
+      youtubeId: clinicalFallback.youtubeId,
+      videoUrl: clinicalFallback.videoUrl,
+      thumbnail: clinicalFallback.thumbnail,
     };
     sounds.playSend();
     // oxlint-disable-next-line react/purity
@@ -443,7 +435,7 @@ export default function ChatInterface({
   };
 
   return (
-    <div className="flex flex-col h-full bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">
+    <div className="flex flex-col h-full min-w-0 w-full bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">
       
       {/* Header */}
       <div className="px-4 sm:px-5 py-3 border-b border-gray-200 bg-slate-50/70 flex items-center justify-between shrink-0">
@@ -467,9 +459,8 @@ export default function ChatInterface({
                 <span>{patient.name} is typing...</span>
               </p>
             ) : (
-              <p className="text-[11px] font-semibold text-sky-600 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
-                <span className="truncate">Patient Online • Real-time WebSocket</span>
+              <p className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
+                <span className="truncate">{patient.condition || 'Clinical Messages'}</span>
               </p>
             )}
           </div>
@@ -502,7 +493,7 @@ export default function ChatInterface({
       </div>
 
       {/* Message Feed */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 scrollbar-thin bg-slate-50/50">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4 scrollbar-thin bg-slate-50/50">
         
         {/* Date separator */}
         <div className="flex justify-center my-1">
@@ -516,8 +507,7 @@ export default function ChatInterface({
             <div className="w-16 h-16 rounded-full bg-gray-100 flex items-center justify-center mb-4">
               <Send size={24} className="text-gray-300 ml-1" />
             </div>
-            <p className="text-sm font-medium">No messages yet.</p>
-            <p className="text-xs mt-1 text-gray-500">Send a message to start the conversation.</p>
+            <p className="text-sm font-medium">No messages yet. Start a conversation.</p>
           </div>
         ) : (
           displayMessages.map((msg, index) => {
@@ -539,14 +529,14 @@ export default function ChatInterface({
                     <span>📍 Focused from Notification</span>
                   </div>
                 )}
-                <div className="flex items-end space-x-2 max-w-[85%] group">
+                <div className="flex items-end space-x-2 max-w-[85%] min-w-0 group">
                   {!isDoctor && (
                     <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-[10px] shrink-0 mb-1">
                       {patient?.name?.split(' ').map(n => n[0]).join('') || 'PT'}
                     </div>
                   )}
 
-                  <div className={`px-4 py-3 rounded-2xl relative shadow-xs leading-relaxed text-xs sm:text-sm transition-all duration-300 ${
+                  <div className={`min-w-0 max-w-full overflow-hidden px-4 py-3 rounded-2xl relative shadow-xs leading-relaxed text-xs sm:text-sm transition-all duration-300 ${
                     isHighlighted
                       ? 'ring-3 ring-blue-500 ring-offset-2 bg-blue-50/95 text-gray-900 border border-blue-300 shadow-md'
                       : isDoctor
@@ -570,10 +560,10 @@ export default function ChatInterface({
                           <Paperclip size={13} />
                           <span>Hospital Intake Document Attached</span>
                         </div>
-                        <p className="text-[12px] leading-relaxed whitespace-pre-line font-sans text-gray-800">{msg.text}</p>
+                        <p className="text-[12px] leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere] font-sans text-gray-800">{msg.text}</p>
                       </div>
                     ) : (
-                      <p className="whitespace-pre-line">{msg.text}</p>
+                      <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">{msg.text}</p>
                     )}
 
                     {/* Timestamp & double tick */}
@@ -672,7 +662,7 @@ export default function ChatInterface({
             value={inputValue}
             onChange={handleInputChange}
             placeholder={`Message ${patient.name}...`}
-            className="w-full pl-10 pr-12 py-2.5 bg-slate-100 focus:bg-white border border-gray-200 focus:border-blue-500 rounded-xl text-xs sm:text-sm outline-hidden transition-all text-gray-900"
+            className="w-full min-w-0 pl-10 pr-12 py-2.5 bg-slate-100 focus:bg-white border border-gray-200 focus:border-blue-500 rounded-xl text-xs sm:text-sm outline-hidden transition-all text-gray-900"
           />
           <button
             type="submit"

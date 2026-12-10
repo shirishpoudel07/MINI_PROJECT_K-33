@@ -15,7 +15,8 @@ export default function PinModal({
   onClose, 
   onSuccess, 
   targetView = 'doctor',
-  correctPin = '1234',
+  correctPin = '',
+  onVerifyPin = null,
   patient = null,
   doctor = null,
   onViewDoctorProfile = null
@@ -45,8 +46,19 @@ export default function PinModal({
 
   if (!isOpen) return null;
 
-  const validatePin = (code) => {
-    if (code === correctPin) {
+  const validatePin = async (code) => {
+    let isValid = false;
+    if (typeof onVerifyPin === 'function') {
+      try {
+        isValid = Boolean(await onVerifyPin(code));
+      } catch {
+        isValid = false;
+      }
+    } else if (correctPin) {
+      isValid = code === correctPin;
+    }
+
+    if (isValid) {
       setError(false);
       onSuccess();
     } else {
@@ -269,7 +281,7 @@ export default function PinModal({
             </p>
           ) : (
             <p className="text-[11px] font-medium text-slate-400">
-              Default Security PIN: <strong className="text-slate-600 font-mono">1234</strong>
+              Enter your 4-digit security PIN to continue.
             </p>
           )}
         </div>

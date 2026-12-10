@@ -11,16 +11,14 @@ import {
   Paperclip,
   Check
 } from 'lucide-react';
-import { createPatient } from '../api/client';
+import { createPatient, loginPatient, loginDoctor } from '../api/client';
 
 export default function AuthLandingPage({
-  patients = [],
   verifiedDoctors = [],
   onPatientLogin,
   onPatientRegister,
   onDoctorLogin,
   onDoctorRegister,
-  isBackendConnected = false
 }) {
   // Active Tab per Portal Card: 'signin' | 'register'
   const [patientTab, setPatientTab] = useState('signin');
@@ -53,39 +51,31 @@ export default function AuthLandingPage({
   const [docSpecialty, setDocSpecialty] = useState('Sports Medicine & Orthopedic Rehabilitation');
   const [docDepartment, setDocDepartment] = useState('Department of Physical Medicine');
   const [docLicense, setDocLicense] = useState('NY-PT-049821');
-  const [docPin, setDocPin] = useState('1234');
+  const [docPin, setDocPin] = useState('');
   const [docRegError, setDocRegError] = useState('');
 
   // Handle Patient Sign In Form Submit
-  const handlePatientSignInSubmit = (e) => {
+  const handlePatientSignInSubmit = async (e) => {
     e.preventDefault();
     setPatLoginError('');
 
-    const query = patLoginId.trim().toLowerCase();
-    if (!query) {
-      setPatLoginError('Please enter your Patient ID or Full Name.');
-      return;
-    }
-
-    const matched = patients.find(p => 
-      p.id.toLowerCase() === query ||
-      p.name.toLowerCase() === query ||
-      p.name.toLowerCase().includes(query) ||
-      query.includes(p.name.toLowerCase())
-    );
-
-    if (!matched) {
-      setPatLoginError(`No registered patient found matching "${patLoginId}". Please check your Medical ID / Full Name or switch to "Register as Patient".`);
-      return;
-    }
-
+    const query = patLoginId.trim();
     const enteredPin = patLoginPin.trim();
-    if (enteredPin && enteredPin !== '1234' && enteredPin !== (matched.pin || '1234')) {
-      setPatLoginError('Incorrect password or PIN code. Default clinical demo PIN is 1234.');
+    if (!query || !enteredPin) {
+      setPatLoginError('Please enter your Patient ID / Name and PIN.');
       return;
     }
 
-    onPatientLogin(matched.id);
+    try {
+      const res = await loginPatient({ identifier: query, password: enteredPin });
+      if (res?.patient) {
+        onPatientLogin(res.patient.id);
+        return;
+      }
+      setPatLoginError('Incorrect Patient ID or PIN.');
+    } catch (err) {
+      setPatLoginError(err.message || 'Unable to verify patient credentials.');
+    }
   };
 
   // Handle New Patient Registration
@@ -131,17 +121,10 @@ export default function AuthLandingPage({
       condition: patCondition.trim(),
       assignedDoctor: patDoctor,
       assignedDoctorId: matchedDoctor?.id || null,
-      adherenceScore: 100,
-      consistencyStreak: 1,
-      progressData: [
-        { day: 'Mon', date: 'Nov 5', score: 75, rom: 65, completedExercises: 0 },
-        { day: 'Tue', date: 'Nov 6', score: 80, rom: 70, completedExercises: 0 },
-        { day: 'Wed', date: 'Nov 7', score: 85, rom: 76, completedExercises: 0 },
-        { day: 'Thu', date: 'Nov 8', score: 90, rom: 82, completedExercises: 0 },
-        { day: 'Fri', date: 'Nov 9', score: 95, rom: 88, completedExercises: 0 },
-        { day: 'Sat', date: 'Nov 10', score: 100, rom: 92, completedExercises: 0 },
-        { day: 'Sun', date: 'Nov 11 (Today)', score: 100, rom: 96, completedExercises: 0 }
-      ],
+      adherenceScore: 0,
+      consistencyStreak: 0,
+      exerciseLogs: [],
+      progressData: [],
       recoveryTimeline: [
         { phase: 'Phase 1: Initial Medical Intake & Clinical Evaluation', date: 'Nov 05', status: 'Completed', detail: 'Hospital report reviewed, baseline pain measured, safe range established.' },
         { phase: 'Phase 2: Active Home Exercise Rehabilitation', date: 'Nov 08', status: 'In Progress', detail: 'Awaiting personalized rehabilitation exercise plan from attending clinician.' },
@@ -187,19 +170,30 @@ export default function AuthLandingPage({
   };
 
   // Handle Doctor Sign In
-  const handleDoctorSignInSubmit = (e) => {
+  const handleDoctorSignInSubmit = async (e) => {
     e.preventDefault();
     setDoctorError('');
 
     const doc = verifiedDoctors.find(d => d.id === selectedDoctorId) || verifiedDoctors[0];
-    const targetPin = doc?.pin || '1234';
-
-    if (doctorPin.trim() !== targetPin && doctorPin.trim() !== '1234') {
-      setDoctorError('Incorrect clinician PIN. Default clinical demo PIN is 1234.');
+    const secret = doctorPin.trim();
+    if (!secret) {
+      setDoctorError('Please enter your clinician PIN.');
       return;
     }
 
-    onDoctorLogin(doc);
+    try {
+      const response = await loginDoctor({
+        identifier: doc?.email || doc?.id,
+        password: secret,
+      });
+      if (response?.doctor) {
+        onDoctorLogin(response.doctor);
+        return;
+      }
+      setDoctorError('Incorrect clinician PIN.');
+    } catch (err) {
+      setDoctorError(err.message || 'Unable to authenticate clinician.');
+    }
   };
 
   // Handle Doctor Registration
@@ -213,6 +207,10 @@ export default function AuthLandingPage({
     }
     if (!docClinic.trim()) {
       setDocRegError('Please enter your hospital or clinic name.');
+      return;
+    }
+    if (!docPin.trim() || docPin.trim().length < 4) {
+      setDocRegError('Please set a security PIN of at least 4 characters.');
       return;
     }
 
@@ -230,7 +228,7 @@ export default function AuthLandingPage({
       license: docLicense.trim() || 'NY-PT-049821',
       npi: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
       avatar: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-      pin: docPin.trim() || '1234',
+      pin: docPin.trim(),
       specialties: [docSpecialty.trim()]
     };
 
@@ -261,19 +259,6 @@ export default function AuthLandingPage({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {isBackendConnected ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-sky-500/10 text-sky-400 border border-sky-500/20">
-              <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
-              Live Backend Connected
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700">
-              <span className="w-2 h-2 rounded-full bg-slate-500"></span>
-              Local Database Mode
-            </span>
-          )}
-        </div>
       </header>
 
       {/* Main Dual-Portal Login Hero */}
@@ -374,14 +359,9 @@ export default function AuthLandingPage({
 
                 {/* Password / PIN Input */}
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                      Patient Password / PIN *
-                    </label>
-                    <span className="text-[11px] text-blue-400 bg-blue-950/80 px-2 py-0.5 rounded-full border border-blue-800">
-                      Demo PIN: 1234
-                    </span>
-                  </div>
+                  <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+                    Patient Password / PIN *
+                  </label>
                   <div className="relative">
                     <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
@@ -395,35 +375,6 @@ export default function AuthLandingPage({
                       placeholder="Enter 4-digit PIN..."
                       className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-700 focus:border-blue-500 rounded-xl text-white font-mono tracking-widest text-sm outline-hidden transition-all placeholder:text-slate-500"
                     />
-                  </div>
-                </div>
-
-                {/* Quick 1-Click Demo Accounts */}
-                <div className="p-3 bg-slate-900/80 rounded-2xl border border-slate-800 space-y-2">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Quick Clinical Demo Logins:
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {patients.slice(0, 3).map((pat) => (
-                      <button
-                        key={pat.id}
-                        type="button"
-                        onClick={() => {
-                          setPatLoginId(pat.name);
-                          setPatLoginPin('1234');
-                          setPatLoginError('');
-                        }}
-                        className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
-                          patLoginId.toLowerCase() === pat.name.toLowerCase() || patLoginId.toLowerCase() === pat.id.toLowerCase()
-                            ? 'bg-blue-600/30 border-blue-500 text-blue-200'
-                            : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        <User size={12} className="text-blue-400" />
-                        <span>{pat.name}</span>
-                        <span className="text-[10px] text-slate-400 font-mono">({pat.id})</span>
-                      </button>
-                    ))}
                   </div>
                 </div>
 
@@ -682,14 +633,9 @@ export default function AuthLandingPage({
 
                 {/* PIN Input */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                      Clinician PIN
-                    </label>
-                    <span className="text-[11px] text-sky-400 bg-sky-950/80 px-2 py-0.5 rounded-full border border-sky-800">
-                      Demo PIN: 1234
-                    </span>
-                  </div>
+                  <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">
+                    Clinician PIN
+                  </label>
                   <div className="relative">
                     <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
@@ -801,7 +747,7 @@ export default function AuthLandingPage({
                     maxLength={6}
                     value={docPin}
                     onChange={(e) => setDocPin(e.target.value)}
-                    placeholder="e.g., 1234"
+                    placeholder="Choose a 4–6 digit PIN"
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-xl text-white outline-hidden text-xs font-mono tracking-widest"
                   />
                 </div>

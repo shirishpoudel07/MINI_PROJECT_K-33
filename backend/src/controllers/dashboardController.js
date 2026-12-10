@@ -1,20 +1,30 @@
 import prisma from '../prisma.js';
+import { computeBackendAnalytics, toLocalDateKey } from './patientController.js';
 
 export const getDashboardSummary = async (req, res) => {
   try {
     const patients = await prisma.patient.findMany({
       include: {
         activeVideos: true,
-        messages: true
+        messages: true,
+        exerciseLogs: {
+          include: { assignment: true },
+          orderBy: { completedAt: 'desc' }
+        }
       }
     });
 
     const totalPatients = patients.length;
+    const computedPatients = patients.map((p) => ({
+      ...p,
+      metrics: computeBackendAnalytics(p.exerciseLogs || []),
+    }));
+
     const avgAdherence = totalPatients > 0
-      ? Math.round(patients.reduce((sum, p) => sum + p.adherenceScore, 0) / totalPatients)
+      ? Math.round(computedPatients.reduce((sum, p) => sum + p.metrics.adherenceScore, 0) / totalPatients)
       : 0;
 
-    const highRiskPatients = patients.filter(p => p.adherenceScore < 60);
+    const highRiskPatients = computedPatients.filter((p) => p.metrics.adherenceScore < 60);
 
     const schedule = await prisma.scheduleItem.findMany({
       orderBy: { id: 'asc' }
@@ -25,17 +35,16 @@ export const getDashboardSummary = async (req, res) => {
       take: 5
     });
 
-    // Recent activity feed combining recent assignments and messages
-    const recentAssignments = await prisma.assignment.findMany({
-      take: 4,
-      orderBy: { createdAt: 'desc' },
+    const recentLogs = await prisma.exerciseLog.findMany({
+      take: 6,
+      orderBy: { completedAt: 'desc' },
       include: { patient: true }
     });
 
-    const activityFeed = recentAssignments.map((a, idx) => ({
-      id: a.id || idx,
-      text: `${a.patient?.name || 'Patient'} was prescribed "${a.title}"`,
-      time: 'Recently',
+    const activityFeed = recentLogs.map((log) => ({
+      id: log.id,
+      text: `${log.patient?.name || 'Patient'} logged ${log.reps} reps of "${log.title}"`,
+      time: toLocalDateKey(log.completedAt) === toLocalDateKey(new Date()) ? 'Today' : toLocalDateKey(log.completedAt),
       type: 'exercise'
     }));
 
@@ -44,7 +53,7 @@ export const getDashboardSummary = async (req, res) => {
         activePatients: totalPatients,
         averageAdherence: avgAdherence,
         highRiskCount: highRiskPatients.length,
-        completionRate: '92.4%'
+        completionRate: `${avgAdherence}%`
       },
       needsAttention: notifications.map(n => ({
         id: n.patientId || n.id,
@@ -66,36 +75,38 @@ export const getAnalyticsData = async (req, res) => {
   try {
     const patients = await prisma.patient.findMany({
       include: {
-        progressData: {
-          orderBy: { sortOrder: 'asc' }
+        exerciseLogs: {
+          include: { assignment: true },
+          orderBy: { completedAt: 'desc' }
         }
       }
     });
 
     const total = patients.length;
-    const highAdherence = patients.filter(p => p.adherenceScore >= 80).length;
-    const mediumAdherence = patients.filter(p => p.adherenceScore >= 60 && p.adherenceScore < 80).length;
-    const lowAdherence = patients.filter(p => p.adherenceScore < 60).length;
+    const scored = patients.map((p) => computeBackendAnalytics(p.exerciseLogs || []));
+    const highAdherence = scored.filter((m) => m.adherenceScore >= 80).length;
+    const mediumAdherence = scored.filter((m) => m.adherenceScore >= 60 && m.adherenceScore < 80).length;
+    const lowAdherence = scored.filter((m) => m.adherenceScore < 60).length;
 
-    // Aggregate progress data by day (Mon..Sun)
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const weeklyAverages = days.map(day => {
-      let daySum = 0;
-      let count = 0;
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const now = new Date();
+    const weeklyTrend = [];
+
+    for (let offset = -6; offset <= 0; offset += 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      const key = toLocalDateKey(d);
+      let activePatientsOnDay = 0;
       for (const p of patients) {
-        const item = p.progressData.find(d => d.day === day);
-        if (item) {
-          daySum += item.score;
-          count++;
-        }
+        const hadWorkout = (p.exerciseLogs || []).some((l) => toLocalDateKey(l.completedAt) === key);
+        if (hadWorkout) activePatientsOnDay += 1;
       }
-      return {
-        day,
-        score: count > 0 ? Math.round(daySum / count) : 0
-      };
-    });
+      weeklyTrend.push({
+        date: key,
+        day: dayNames[d.getDay()],
+        score: total > 0 ? Math.round((activePatientsOnDay / total) * 100) : 0
+      });
+    }
 
-    // Condition breakdown
     const conditionsMap = {};
     for (const p of patients) {
       conditionsMap[p.condition] = (conditionsMap[p.condition] || 0) + 1;
@@ -112,7 +123,7 @@ export const getAnalyticsData = async (req, res) => {
         mediumAdherence,
         lowAdherence
       },
-      weeklyTrend: weeklyAverages,
+      weeklyTrend,
       conditionBreakdown
     });
   } catch (error) {
@@ -120,4 +131,3 @@ export const getAnalyticsData = async (req, res) => {
     res.status(500).json({ error: 'Failed to fetch analytics' });
   }
 };
-

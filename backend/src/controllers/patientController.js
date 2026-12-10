@@ -1,44 +1,356 @@
 import prisma from '../prisma.js';
+import {
+  DEFAULT_CLINICAL_EXERCISES,
+  VERIFIED_VIDEO_CATALOG,
+  canonicalizeTrackerProfile,
+  ensureInitialVideoLibrarySeeded,
+  isGymOrLegacyMedia,
+} from './videoController.js';
+import { ensureInitialDoctorsSeeded, matchDoctorForPatient } from './doctorController.js';
+import { hashPassword, verifyPassword } from '../utils/password.js';
+import {
+  isDbConnectionError,
+  getPatientSeedPin,
+  safeCompareSecret,
+} from '../utils/dbFallback.js';
+
+export function buildFallbackPatients() {
+  return [
+    {
+      id: 'p1',
+      name: 'Shirish Poudel',
+      email: 'shirish.poudel@virtuheal.patient',
+      condition: 'Upper-Body Shoulder & Elbow Tele-Rehab',
+      assignedDoctor: 'Dr. Alex Vance, PT, DPT, PhD',
+      assignedDoctorId: 'doc_1',
+      status: 'active',
+      adherenceScore: 0,
+      consistencyStreak: 0,
+      activeVideos: DEFAULT_CLINICAL_EXERCISES.map((v) => ({
+        id: v.id,
+        videoId: v.id,
+        title: v.title,
+        duration: v.duration,
+        thumbnail: v.thumbnail,
+        videoUrl: v.videoUrl,
+        sets: v.defaultSets,
+        reps: v.defaultReps,
+        notes: v.instructions,
+        dateAssigned: '2026-11-18',
+        status: 'active',
+        video: {
+          id: v.id,
+          trackerProfile: v.trackerProfile || v.id,
+        },
+      })),
+      messages: [],
+      exerciseLogs: [],
+      painLogs: [],
+      progressData: [],
+      analytics: computeBackendAnalytics([]),
+    },
+  ];
+}
+
+const deletedSeededPatientIds = new Set();
+
+export function markSeededPatientDeleted(id) {
+  if (id) deletedSeededPatientIds.add(id);
+}
+
+let patientSeedPromise = null;
+let cleanedLegacyAssignmentsOnce = false;
+
+export async function ensureInitialPatientsSeeded() {
+  if (deletedSeededPatientIds.has('p1')) return;
+  if (patientSeedPromise) return patientSeedPromise;
+
+  patientSeedPromise = (async () => {
+    await ensureInitialDoctorsSeeded();
+    await ensureInitialVideoLibrarySeeded();
+
+    if (!cleanedLegacyAssignmentsOnce) {
+      cleanedLegacyAssignmentsOnce = true;
+      try {
+        const allAssignments = await prisma.assignment.findMany({
+          include: { video: true },
+        });
+        for (const av of allAssignments) {
+          const canonicalId =
+            canonicalizeTrackerProfile(av.video?.trackerProfile) ||
+            canonicalizeTrackerProfile(av.videoId) ||
+            canonicalizeTrackerProfile(av.title);
+          if (!canonicalId && (isGymOrLegacyMedia(av) || /shoulder press|quad set|straight leg|wall crawl|scapular/i.test(String(av.title || '')))) {
+            await prisma.assignment.delete({ where: { id: av.id } });
+            continue;
+          }
+          const isCoreDefaultMismatch =
+            canonicalId &&
+            !String(av.videoId || av.id || '').startsWith('vid_') &&
+            (canonicalId === 'shoulder_abduction' || canonicalId === 'elbow_flexion') &&
+            (() => {
+              const match = VERIFIED_VIDEO_CATALOG.find((c) => c.id === canonicalId);
+              return match && (av.thumbnail !== match.thumbnail || av.videoUrl !== match.videoUrl);
+            })();
+          const isStaleShoulderFlexionAssign =
+            canonicalId === 'shoulder_flexion' &&
+            (String(av.videoUrl || '').includes('wT8gPa-6B-c') || av.title === 'Seated Forward Arm Raise');
+          if (isGymOrLegacyMedia(av) || isStaleShoulderFlexionAssign || isCoreDefaultMismatch) {
+            const match = canonicalId ? VERIFIED_VIDEO_CATALOG.find((c) => c.id === canonicalId) : null;
+            if (match) {
+              await prisma.assignment.update({
+                where: { id: av.id },
+                data: {
+                  videoId: match.id,
+                  title: match.title,
+                  videoUrl: match.videoUrl,
+                  thumbnail: match.thumbnail,
+                  duration: match.duration,
+                },
+              });
+            } else {
+              await prisma.assignment.delete({ where: { id: av.id } });
+            }
+          }
+        }
+        const allNotifications = await prisma.notification.findMany();
+        for (const n of allNotifications) {
+          if (isGymOrLegacyMedia(n)) {
+            await prisma.notification.delete({ where: { id: n.id } });
+          }
+        }
+      } catch (cleanupErr) {
+        console.warn('Legacy patient assignment cleanup skipped:', cleanupErr.message);
+      }
+    }
+
+    const existing = await prisma.patient.findFirst({
+      where: {
+        OR: [
+          { id: 'p1' },
+          { email: 'shirish.poudel@virtuheal.patient' },
+          { name: { equals: 'Shirish Poudel', mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+    });
+
+    if (existing) return;
+
+    const seedSecret = getPatientSeedPin();
+    const assignedDoc = await prisma.doctor.findUnique({ where: { id: 'doc_1' } });
+    await prisma.patient.create({
+      data: {
+        id: 'p1',
+        name: 'Shirish Poudel',
+        email: 'shirish.poudel@virtuheal.patient',
+        ...(seedSecret ? { passwordHash: hashPassword(seedSecret) } : {}),
+        pin: '',
+        condition: 'Upper-Body Shoulder & Elbow Tele-Rehab',
+        assignedDoctor: assignedDoc?.name || 'Dr. Alex Vance, PT, DPT, PhD',
+        assignedDoctorId: assignedDoc?.id || 'doc_1',
+        status: 'active',
+        adherenceScore: 0,
+        consistencyStreak: 0,
+        activeVideos: {
+          create: DEFAULT_CLINICAL_EXERCISES.map((v, idx) => ({
+            id: v.id,
+            videoId: v.id,
+            title: v.title,
+            duration: v.duration,
+            thumbnail: v.thumbnail,
+            videoUrl: v.videoUrl,
+            sets: v.defaultSets,
+            reps: v.defaultReps,
+            notes: v.instructions,
+            dateAssigned: '2026-11-18',
+            status: 'active',
+            createdAt: new Date(1700000000000 + idx * 100),
+          })),
+        },
+      },
+    });
+  })().finally(() => {
+    patientSeedPromise = null;
+  });
+
+  return patientSeedPromise;
+}
+
+export function toLocalDateKey(input = new Date()) {
+  if (!input) return '';
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function computeBackendAnalytics(exerciseLogs = [], referenceDate = new Date()) {
+  const activeDates = new Set();
+  for (const log of exerciseLogs || []) {
+    const key = toLocalDateKey(log.date || log.completedAt);
+    if (key) activeDates.add(key);
+  }
+
+  const addDays = (base, delta) => new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta);
+  const todayKey = toLocalDateKey(referenceDate);
+  const yesterdayKey = toLocalDateKey(addDays(referenceDate, -1));
+
+  let startOffset = null;
+  if (activeDates.has(todayKey)) startOffset = 0;
+  else if (activeDates.has(yesterdayKey)) startOffset = -1;
+
+  let consistencyStreak = 0;
+  if (startOffset !== null) {
+    let offset = startOffset;
+    while (activeDates.has(toLocalDateKey(addDays(referenceDate, offset)))) {
+      consistencyStreak += 1;
+      offset -= 1;
+    }
+  }
+
+  let activeDaysLast7 = 0;
+  for (let offset = -6; offset <= 0; offset += 1) {
+    if (activeDates.has(toLocalDateKey(addDays(referenceDate, offset)))) {
+      activeDaysLast7 += 1;
+    }
+  }
+
+  const adherenceScore = Math.round((activeDaysLast7 / 7) * 100);
+  return { consistencyStreak, adherenceScore, activeDaysLast7 };
+}
+
+export function formatLogRecord(log) {
+  return {
+    ...log,
+    exerciseId: log.assignment?.videoId || log.assignmentId || log.title,
+    repsCompleted: Number(log.reps || 0),
+    targetReps: Number(log.assignment?.reps || 10),
+    date: toLocalDateKey(log.completedAt),
+  };
+}
+
+export function formatPatientRecord(p) {
+  if (!p) return null;
+  let medicalReport = p.medicalReport;
+  if (typeof p.medicalReport === 'string') {
+    try {
+      medicalReport = JSON.parse(p.medicalReport);
+    } catch {
+      medicalReport = { notes: p.medicalReport, fileName: 'Medical_Intake.pdf' };
+    }
+  }
+
+  const logs = (p.exerciseLogs || []).map(formatLogRecord);
+  const metrics = computeBackendAnalytics(logs);
+  const { passwordHash: _ignoredHash, pin: _ignoredPin, ...safePatient } = p;
+
+  const formattedVideos = (p.activeVideos || [])
+    .map((av) => {
+      const tracker =
+        canonicalizeTrackerProfile(av.video?.trackerProfile) ||
+        canonicalizeTrackerProfile(av.video?.description) ||
+        canonicalizeTrackerProfile(av.videoId) ||
+        undefined;
+      const catalogMatch = tracker ? VERIFIED_VIDEO_CATALOG.find((c) => c.id === tracker) : null;
+      if (!tracker && isGymOrLegacyMedia(av)) return null;
+      const isGymOrLegacy = isGymOrLegacyMedia(av);
+      const isCustomVid = String(av.videoId || av.id || '').startsWith('vid_');
+      const forceCoreThumb =
+        !isCustomVid && catalogMatch && (tracker === 'shoulder_abduction' || tracker === 'elbow_flexion');
+      const ytMatch = String(av.videoUrl || '').match(/(?:embed\/|shorts\/|[?&]v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+      const derivedThumb = forceCoreThumb
+        ? catalogMatch.thumbnail
+        : ytMatch?.[1] && !isGymOrLegacy
+          ? `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`
+          : av.thumbnail;
+      return {
+        ...av,
+        ...(derivedThumb ? { thumbnail: derivedThumb } : {}),
+        ...(forceCoreThumb || (isGymOrLegacy && catalogMatch)
+          ? {
+              title: catalogMatch.title,
+              videoUrl: catalogMatch.videoUrl,
+              thumbnail: catalogMatch.thumbnail,
+            }
+          : {}),
+        ...(tracker
+          ? {
+              detectorKey: tracker,
+              trackerProfile: tracker,
+              trackingMode: tracker,
+              exerciseKey: tracker,
+              trackingPreset: tracker,
+              configId: tracker,
+            }
+          : {}),
+      };
+    })
+    .filter(Boolean);
+
+  const cleanedMessages = (p.messages || []).filter((m) => !isGymOrLegacyMedia(m));
+
+  return {
+    ...safePatient,
+    messages: cleanedMessages,
+    adherenceScore: metrics.adherenceScore,
+    consistencyStreak: metrics.consistencyStreak,
+    exerciseLogs: logs,
+    painLogs: p.painLogs || [],
+    activeVideos: formattedVideos,
+    medicalReport,
+  };
+}
 
 export const getPatients = async (req, res) => {
   try {
-    const patients = await prisma.patient.findMany({
-      include: {
-        activeVideos: {
-          include: { video: true },
-          orderBy: { createdAt: 'desc' }
-        },
-        messages: {
-          orderBy: { createdAt: 'asc' }
-        },
-        progressData: {
-          orderBy: { sortOrder: 'asc' }
-        }
-      },
-      orderBy: { id: 'asc' }
-    });
+    await ensureInitialDoctorsSeeded();
+    await ensureInitialVideoLibrarySeeded();
+    await ensureInitialPatientsSeeded();
 
-    const formatted = patients.map(p => {
-      let medicalReport = p.medicalReport;
-      if (typeof p.medicalReport === 'string') {
-        try {
-          medicalReport = JSON.parse(p.medicalReport);
-        } catch {
-          medicalReport = { notes: p.medicalReport, fileName: 'Medical_Intake.pdf' };
-        }
-      }
-      return {
-        ...p,
-        activeVideos: (p.activeVideos || []).map((av) => ({
-          ...av,
-          ...(av.video?.description ? { trackingPreset: av.video.description } : {}),
-        })),
-        medicalReport
-      };
-    });
+    const [doctors, patients] = await Promise.all([
+      prisma.doctor.findMany(),
+      prisma.patient.findMany({
+        include: {
+          activeVideos: {
+            include: { video: true },
+            orderBy: { createdAt: 'desc' },
+          },
+          messages: {
+            orderBy: { createdAt: 'asc' },
+          },
+          exerciseLogs: {
+            include: { assignment: true },
+            orderBy: { completedAt: 'desc' },
+          },
+          painLogs: {
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+        orderBy: { id: 'asc' },
+      }),
+    ]);
 
-    res.json(formatted);
+    res.json(
+      patients.map((p) => {
+        const formatted = formatPatientRecord(p);
+        const matchedDoc = matchDoctorForPatient(formatted, doctors);
+        return {
+          ...formatted,
+          assignedDoctorId: formatted.assignedDoctorId || matchedDoc?.id || null,
+          assignedDoctor: formatted.assignedDoctor || matchedDoc?.name || null,
+        };
+      })
+    );
   } catch (error) {
+    if (isDbConnectionError(error)) {
+      return res.json(buildFallbackPatients());
+    }
     console.error('Error fetching patients:', error);
     res.status(500).json({ error: 'Failed to fetch patients' });
   }
@@ -52,113 +364,151 @@ export const getPatientById = async (req, res) => {
       include: {
         activeVideos: {
           include: { video: true },
-          orderBy: { createdAt: 'desc' }
+          orderBy: { createdAt: 'desc' },
         },
         messages: {
-          orderBy: { createdAt: 'asc' }
+          orderBy: { createdAt: 'asc' },
         },
-        progressData: {
-          orderBy: { sortOrder: 'asc' }
-        }
-      }
+        exerciseLogs: {
+          include: { assignment: true },
+          orderBy: { completedAt: 'desc' },
+        },
+        painLogs: {
+          orderBy: { createdAt: 'desc' },
+        },
+      },
     });
 
     if (!patient) {
       return res.status(404).json({ error: 'Patient not found' });
     }
 
-    let medicalReport = patient.medicalReport;
-    if (typeof patient.medicalReport === 'string') {
-      try {
-        medicalReport = JSON.parse(patient.medicalReport);
-      } catch {
-        medicalReport = { notes: patient.medicalReport, fileName: 'Medical_Intake.pdf' };
-      }
-    }
-
-    res.json({
-      ...patient,
-      activeVideos: (patient.activeVideos || []).map((av) => ({
-        ...av,
-        ...(av.video?.description ? { trackingPreset: av.video.description } : {}),
-      })),
-      medicalReport
-    });
+    res.json(formatPatientRecord(patient));
   } catch (error) {
     console.error('Error fetching patient:', error);
     res.status(500).json({ error: 'Failed to fetch patient' });
   }
 };
 
+export const loginPatient = async (req, res) => {
+  const { identifier, email, patientId, password, pin } = req.body || {};
+  const lookup = String(email || identifier || patientId || '').trim().toLowerCase();
+  const secret = String(password || pin || '').trim();
+
+  if (!lookup || !secret) {
+    return res.status(400).json({ error: 'Patient ID, name, or email and PIN/password are required.' });
+  }
+
+  try {
+    const patients = await prisma.patient.findMany({
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    const matched = patients.find((p) => {
+      const id = (p.id || '').toLowerCase();
+      const pEmail = (p.email || '').toLowerCase();
+      const pName = (p.name || '').toLowerCase();
+      return id === lookup || pEmail === lookup || pName === lookup || pName.includes(lookup);
+    });
+
+    if (!matched) {
+      return res.status(401).json({ error: 'Patient account not found.' });
+    }
+
+    if (matched.status === 'deactivated') {
+      return res.status(403).json({
+        error: 'Your patient account has been deactivated by Hospital Administration.',
+      });
+    }
+
+    const matchesPassword = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
+    const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+
+    if (!matchesPassword && !matchesPin) {
+      return res.status(401).json({ error: 'Invalid patient PIN or password.' });
+    }
+
+    return res.json({ patient: formatPatientRecord(matched) });
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const fallback = buildFallbackPatients();
+      const matched = fallback.find((p) => {
+        const id = (p.id || '').toLowerCase();
+        const pEmail = (p.email || '').toLowerCase();
+        const pName = (p.name || '').toLowerCase();
+        return id === lookup || pEmail === lookup || pName === lookup || pName.includes(lookup);
+      });
+      if (!matched) {
+        return res.status(401).json({ error: 'Patient account not found.' });
+      }
+      const expectedPin = getPatientSeedPin();
+      if (!expectedPin || !safeCompareSecret(secret, expectedPin)) {
+        return res.status(401).json({ error: 'Invalid patient PIN or password.' });
+      }
+      return res.json({ patient: matched });
+    }
+    console.error('Error logging in patient:', error);
+    res.status(500).json({ error: 'Failed to authenticate patient' });
+  }
+};
+
 export const createPatient = async (req, res) => {
   try {
-    const { 
-      name, 
-      condition, 
-      adherenceScore = 100, 
-      consistencyStreak = 1,
-      assignedDoctor = 'Dr. Alex Vance, DPT, PhD',
+    const {
+      name,
+      email = null,
+      password = null,
+      pin = '',
+      condition,
+      assignedDoctor = null,
+      assignedDoctorId = null,
       medicalReport = null,
       messages = [],
       activeVideos = [],
-      id: customId 
+      id: customId,
     } = req.body;
 
     if (!name || !condition) {
       return res.status(400).json({ error: 'Name and condition are required' });
     }
 
-    const id = customId || `p${Date.now()}`;
-    const defaultProgress = [
-      { day: 'Mon', score: 80, sortOrder: 0 },
-      { day: 'Tue', score: 85, sortOrder: 1 },
-      { day: 'Wed', score: 90, sortOrder: 2 },
-      { day: 'Thu', score: 95, sortOrder: 3 },
-      { day: 'Fri', score: 100, sortOrder: 4 },
-      { day: 'Sat', score: 100, sortOrder: 5 },
-      { day: 'Sun', score: 100, sortOrder: 6 }
-    ];
-
-    // Build initial intake conversation with the assigned doctor
-    let initialMessages = [...messages];
-    if (initialMessages.length === 0) {
-      initialMessages.push({
-        id: `m_welcome_${Date.now()}`,
-        sender: 'doctor',
-        sender_id: 'doctor',
-        receiver_id: id,
-        text: `Hello ${name}, welcome to VirtuHeal Rehabilitation. I am ${assignedDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${condition}. Let's work together toward full recovery! How is your current pain and mobility feeling today?`,
-        message_text: `Hello ${name}, welcome to VirtuHeal Rehabilitation. I am ${assignedDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${condition}. Let's work together toward full recovery! How is your current pain and mobility feeling today?`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      });
-      if (medicalReport) {
-        initialMessages.push({
-          id: `m_report_${Date.now() + 1}`,
-          sender: 'patient',
-          sender_id: id,
-          receiver_id: 'doctor',
-          text: `📄 Uploaded Hospital Medical Report: ${medicalReport.fileName || 'Discharge_Summary.pdf'}\nDiagnosis / Hospital Notes: ${medicalReport.notes || condition}`,
-          message_text: `📄 Uploaded Hospital Medical Report: ${medicalReport.fileName || 'Discharge_Summary.pdf'}\nDiagnosis / Hospital Notes: ${medicalReport.notes || condition}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        });
+    const normalizedEmail = email ? String(email).trim().toLowerCase() : null;
+    if (normalizedEmail) {
+      const existingEmail = await prisma.patient.findUnique({ where: { email: normalizedEmail } });
+      if (existingEmail) {
+        return res.status(409).json({ error: 'A patient with that email already exists.' });
       }
     }
 
-    // Strict per-patient isolation: newly created patients start with 0 exercises unless explicitly provided
+    const doctors = await prisma.doctor.findMany();
+    const matchedDoctor = matchDoctorForPatient({ assignedDoctor, assignedDoctorId }, doctors);
+    const resolvedDoctorId = assignedDoctorId || matchedDoctor?.id || null;
+    const resolvedDoctorName = assignedDoctor || matchedDoctor?.name || null;
+
+    const id = customId || `p${Date.now()}`;
+    const initialMessages = Array.isArray(messages) ? messages.filter((m) => m && m.text) : [];
     const initialAssignments = Array.isArray(activeVideos) ? activeVideos : [];
 
+    const secretInput = String(password || pin || '').trim();
     const newPatient = await prisma.patient.create({
       data: {
         id,
-        name,
-        condition,
-        assignedDoctor,
+        name: String(name).trim(),
+        email: normalizedEmail,
+        passwordHash: secretInput ? hashPassword(secretInput) : null,
+        pin: '',
+        condition: String(condition).trim(),
+        assignedDoctor: resolvedDoctorName,
+        assignedDoctorId: resolvedDoctorId,
+        status: 'active',
         medicalReport: typeof medicalReport === 'object' && medicalReport !== null ? JSON.stringify(medicalReport) : (medicalReport || null),
-        adherenceScore,
-        consistencyStreak,
-        progressData: {
-          create: defaultProgress
-        },
+        adherenceScore: 0,
+        consistencyStreak: 0,
         messages: {
           create: initialMessages.map((m, idx) => ({
             id: m.id || `m_${Date.now()}_${idx}`,
@@ -170,8 +520,8 @@ export const createPatient = async (req, res) => {
             videoUrl: m.videoUrl || null,
             thumbnail: m.thumbnail || null,
             title: m.title || null,
-            timestamp: m.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          }))
+            timestamp: m.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          })),
         },
         activeVideos: {
           create: initialAssignments.map((v, idx) => ({
@@ -183,32 +533,23 @@ export const createPatient = async (req, res) => {
             videoUrl: v.videoUrl,
             sets: v.sets || 3,
             reps: v.reps || 10,
-            notes: v.notes || 'Gentle rehabilitation routine.',
-            dateAssigned: v.dateAssigned || new Date().toISOString().split('T')[0]
-          }))
-        }
+            notes: v.notes || 'Controlled upper-body rehabilitation routine.',
+            dateAssigned: v.dateAssigned || new Date().toISOString().split('T')[0],
+          })),
+        },
       },
       include: {
-        activeVideos: true,
+        activeVideos: { include: { video: true } },
         messages: true,
-        progressData: true
-      }
+        exerciseLogs: true,
+      },
     });
 
-    let parsedReport = newPatient.medicalReport;
-    if (typeof newPatient.medicalReport === 'string') {
-      try {
-        parsedReport = JSON.parse(newPatient.medicalReport);
-      } catch {
-        parsedReport = { notes: newPatient.medicalReport, fileName: 'Medical_Intake.pdf' };
-      }
-    }
     const formattedPatient = {
-      ...newPatient,
-      medicalReport: parsedReport
+      ...formatPatientRecord(newPatient),
+      progressData: [],
     };
 
-    // Notify connected clinicians via Socket.IO
     const io = req.app.get('io');
     if (io) {
       io.emit('patient_created', formattedPatient);
@@ -218,10 +559,10 @@ export const createPatient = async (req, res) => {
         patientName: formattedPatient.name,
         patientCondition: formattedPatient.condition,
         title: 'New Patient Registration',
-        message: `${formattedPatient.name} completed intake for ${formattedPatient.condition} and uploaded medical reports. Assigned to ${assignedDoctor}.`,
+        message: `${formattedPatient.name} registered for ${formattedPatient.condition}${assignedDoctor ? ` (Assigned: ${assignedDoctor})` : ' (Unassigned)'}.`,
         time: 'Just now',
         type: 'alert',
-        isUnread: true
+        isUnread: true,
       });
     }
 
@@ -235,24 +576,37 @@ export const createPatient = async (req, res) => {
 export const updatePatient = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, condition, adherenceScore, consistencyStreak } = req.body;
+    const { name, condition, assignedDoctor, assignedDoctorId, status } = req.body;
 
     const updated = await prisma.patient.update({
       where: { id },
       data: {
         ...(name !== undefined && { name }),
         ...(condition !== undefined && { condition }),
-        ...(adherenceScore !== undefined && { adherenceScore: Number(adherenceScore) }),
-        ...(consistencyStreak !== undefined && { consistencyStreak: Number(consistencyStreak) })
+        ...(assignedDoctor !== undefined && { assignedDoctor }),
+        ...(assignedDoctorId !== undefined && { assignedDoctorId }),
+        ...(status !== undefined && { status }),
       },
       include: {
-        activeVideos: true,
-        messages: true,
-        progressData: true
-      }
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: {
+          include: { assignment: true },
+          orderBy: { completedAt: 'desc' },
+        },
+        painLogs: {
+          orderBy: { createdAt: 'desc' },
+        },
+      },
     });
 
-    res.json(updated);
+    const formatted = formatPatientRecord(updated);
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('patient_updated', formatted);
+    }
+
+    res.json(formatted);
   } catch (error) {
     console.error('Error updating patient:', error);
     res.status(500).json({ error: 'Failed to update patient' });
@@ -262,9 +616,12 @@ export const updatePatient = async (req, res) => {
 export const deletePatient = async (req, res) => {
   try {
     const { id } = req.params;
-    await prisma.patient.delete({
-      where: { id }
-    });
+    await prisma.patient.delete({ where: { id } });
+    markSeededPatientDeleted(id);
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('patient_deleted', { id });
+    }
     res.json({ message: 'Patient removed successfully', id });
   } catch (error) {
     console.error('Error deleting patient:', error);
@@ -275,92 +632,133 @@ export const deletePatient = async (req, res) => {
 export const completeExercise = async (req, res) => {
   try {
     const { id: patientId } = req.params;
-    const { assignmentId, painLevel = 0, sets = 3, reps = 10, notes = '' } = req.body;
+    const {
+      assignmentId,
+      exerciseId,
+      painLevel = 0,
+      sets = 3,
+      reps = 10,
+      repsCompleted,
+      date,
+      completedAt,
+      notes = '',
+      title: fallbackTitle,
+    } = req.body;
 
     const patient = await prisma.patient.findUnique({
       where: { id: patientId },
-      include: {
-        activeVideos: true,
-        progressData: { orderBy: { sortOrder: 'asc' } }
-      }
+      include: { activeVideos: true },
     });
 
     if (!patient) {
       return res.status(404).json({ error: 'Patient not found' });
     }
 
-    const assignment = patient.activeVideos.find(a => a.id === assignmentId);
+    const canonicalExerciseId = exerciseId ? (canonicalizeTrackerProfile(exerciseId) || exerciseId) : null;
+    let assignment = patient.activeVideos.find(
+      (a) =>
+        a.id === assignmentId ||
+        (canonicalExerciseId && (a.videoId === canonicalExerciseId || a.videoId === exerciseId))
+    );
+
     if (!assignment) {
-      return res.status(404).json({ error: 'Prescribed routine not found for this patient' });
-    }
-
-    const todayDate = new Date().toISOString().split('T')[0];
-
-    // 1. Create Exercise Log
-    const logId = `log-${Date.now()}`;
-    const log = await prisma.exerciseLog.create({
-      data: {
-        id: logId,
-        patientId,
-        assignmentId,
-        title: assignment.title,
-        painLevel: Number(painLevel),
-        sets: Number(sets),
-        reps: Number(reps),
-        notes: notes || ''
+      const dbVideo = canonicalExerciseId
+        ? await prisma.exerciseVideo.findUnique({ where: { id: canonicalExerciseId } })
+        : null;
+      const catalogMatch =
+        dbVideo ||
+        VERIFIED_VIDEO_CATALOG.find(
+          (v) =>
+            v.id === canonicalExerciseId ||
+            v.id === exerciseId ||
+            v.id === assignmentId ||
+            v.title.toLowerCase() === String(fallbackTitle || '').toLowerCase()
+        );
+      if (!catalogMatch) {
+        return res.status(404).json({ error: 'Prescribed verified routine not found for this patient' });
       }
-    });
-
-    // 2. Update Assignment
-    await prisma.assignment.update({
-      where: { id: assignmentId },
-      data: {
-        lastCompletedDate: todayDate,
-        completionCount: { increment: 1 }
+      if (!dbVideo) {
+        await prisma.exerciseVideo.upsert({
+          where: { id: catalogMatch.id },
+          update: {},
+          create: catalogMatch,
+        });
       }
-    });
-
-    // 3. Calculate REAL updated consistency streak and weekly progress score
-    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const currentDayName = dayNames[new Date().getDay()];
-
-    // Calculate updated score for today: e.g. base 85-100% when an exercise is logged
-    const newDayScore = Math.min(100, Math.max(80, 70 + (assignment.completionCount + 1) * 10));
-
-    // Update today's progress entry
-    const progressEntry = patient.progressData.find(p => p.day === currentDayName);
-    if (progressEntry) {
-      await prisma.progress.update({
-        where: { id: progressEntry.id },
-        data: { score: newDayScore }
+      assignment = await prisma.assignment.create({
+        data: {
+          id: assignmentId || `assign-${Date.now()}`,
+          patientId,
+          videoId: catalogMatch.id,
+          title: catalogMatch.title,
+          duration: catalogMatch.duration,
+          thumbnail: catalogMatch.thumbnail,
+          videoUrl: catalogMatch.videoUrl,
+          sets: Number(sets) || catalogMatch.defaultSets || 3,
+          reps: Number(reps) || catalogMatch.defaultReps || 10,
+          dateAssigned: toLocalDateKey(new Date()),
+          status: 'active',
+        },
       });
     }
 
-    // Refresh updated progress entries
-    const allProgress = await prisma.progress.findMany({
-      where: { patientId }
-    });
-    const avgScore = allProgress.length > 0 
-      ? Math.round(allProgress.reduce((sum, p) => sum + p.score, 0) / allProgress.length)
-      : newDayScore;
+    const loggedDateKey = toLocalDateKey(date || completedAt || new Date());
+    const completedTimestamp = completedAt
+      ? new Date(completedAt)
+      : date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date !== toLocalDateKey(new Date())
+        ? new Date(`${date}T12:00:00`)
+        : new Date();
 
-    const updatedStreak = patient.consistencyStreak + 1;
+    const actualRepsCompleted = Math.max(0, Number(repsCompleted ?? reps ?? 0) || 0);
+
+    const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const createdLog = await prisma.exerciseLog.create({
+      data: {
+        id: logId,
+        patientId,
+        assignmentId: assignment.id,
+        title: assignment.title,
+        painLevel: Number(painLevel) || 0,
+        sets: Number(sets) || 3,
+        reps: actualRepsCompleted,
+        notes: notes || '',
+        completedAt: completedTimestamp,
+      },
+      include: { assignment: true },
+    });
+
+    await prisma.assignment.update({
+      where: { id: assignment.id },
+      data: {
+        lastCompletedDate: loggedDateKey,
+        completionCount: { increment: 1 },
+      },
+    });
+
+    const allLogs = await prisma.exerciseLog.findMany({
+      where: { patientId },
+      include: { assignment: true },
+      orderBy: { completedAt: 'desc' },
+    });
+
+    const formattedLogs = allLogs.map(formatLogRecord);
+    const metrics = computeBackendAnalytics(formattedLogs);
 
     const updatedPatient = await prisma.patient.update({
       where: { id: patientId },
       data: {
-        consistencyStreak: updatedStreak,
-        adherenceScore: avgScore
+        consistencyStreak: metrics.consistencyStreak,
+        adherenceScore: metrics.adherenceScore,
       },
       include: {
-        activeVideos: true,
-        messages: true,
-        progressData: { orderBy: { sortOrder: 'asc' } },
-        exerciseLogs: { orderBy: { completedAt: 'desc' }, take: 10 }
-      }
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
     });
 
-    // 4. Generate REAL clinical Notification for the Doctor
+    const cleanUpdatedPatient = formatPatientRecord(updatedPatient);
+
     const notifId = `n-${Date.now()}`;
     const isHighPain = Number(painLevel) >= 7;
     const readableTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -372,33 +770,33 @@ export const completeExercise = async (req, res) => {
         patientName: patient.name,
         patientCondition: patient.condition,
         title: isHighPain ? 'High Pain Flare-up Alert' : 'Exercise Routine Completed',
-        message: isHighPain 
+        message: isHighPain
           ? `Reported high pain (${painLevel}/10) during "${assignment.title}". Notes: ${notes || 'None'}`
-          : `Successfully completed ${sets} sets of ${reps} for "${assignment.title}". Pain score: ${painLevel}/10.`,
+          : `Completed ${actualRepsCompleted} reps across ${sets} sets for "${assignment.title}". Pain score: ${painLevel}/10.`,
         type: isHighPain ? 'alert' : 'exercise',
         time: `Today ${readableTime}`,
-        isUnread: true
-      }
+        isUnread: true,
+      },
     });
 
-    // 5. Emit Real-time WebSocket events
     const io = req.app.get('io');
     if (io) {
       io.emit('new_notification', notification);
-      io.emit('patient_updated', updatedPatient);
-      io.to(`patient-${patientId}`).emit('exercise_logged', { log, patient: updatedPatient });
+      io.emit('patient_updated', cleanUpdatedPatient);
+      io.to(`patient-${patientId}`).emit('exercise_logged', {
+        log: formatLogRecord(createdLog),
+        patient: cleanUpdatedPatient,
+      });
     }
 
     res.json({
       success: true,
-      log,
-      patient: updatedPatient,
-      notification
+      log: formatLogRecord(createdLog),
+      patient: cleanUpdatedPatient,
+      notification,
     });
   } catch (error) {
     console.error('Error completing exercise:', error);
     res.status(500).json({ error: 'Failed to record exercise completion' });
   }
 };
-
-

@@ -1,22 +1,55 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Sidebar from './components/Sidebar';
 import PatientWorkspace from './components/PatientWorkspace';
 import PatientPortal from './components/PatientPortal';
 import {
   initialPatients,
   patientExercises,
-  DEPRECATED_EXERCISE_IDS,
+  normalizeAssignedExercises,
+  cleanClinicalMessages,
+  cleanClinicalNotifications,
+  getExerciseDedupKey,
   getStoredPatientExercises,
   saveStoredPatientExercises,
 } from './data/mockData';
-import { fetchPatients, sendMessage, assignVideo, getSocket } from './api/client';
+import { isGymOrLegacyVideo } from './data/verifiedExercises';
+import {
+  getStoredWorkoutLogs,
+  saveStoredWorkoutLogs,
+  computePatientAnalytics,
+} from './utils/workoutAnalytics';
+import { getStoredPainLogs, saveStoredPainLogs } from './utils/painAnalytics';
+import { fetchPatients, fetchVideos, sendMessage, assignVideo, getSocket, fetchDoctors } from './api/client';
 import { isPatientAssignedToDoctor } from './utils/doctorHelpers';
+import {
+  ensureInitialDoctorsList,
+  ensureVerifiedVideoLibrary,
+  getStoredVideoLibrary,
+  saveStoredVideoLibrary,
+  getPatientAssignedDoctor,
+} from './utils/adminStore';
+
+function hydratePatientWithRealAnalytics(patient) {
+  if (!patient || !patient.id) return patient;
+  const logs = getStoredWorkoutLogs(patient.id, patient.exerciseLogs || []);
+  const painLogs = getStoredPainLogs(patient.id, patient.painLogs || []);
+  const metrics = computePatientAnalytics(logs);
+  return {
+    ...patient,
+    exerciseLogs: logs,
+    painLogs,
+    adherenceScore: metrics.consistencyPct,
+    consistencyStreak: metrics.streak,
+    progressData: metrics.weeklyGraph,
+  };
+}
 
 import TopNav from './components/TopNav';
 import AnalyticsDashboard from './components/AnalyticsDashboard';
 import Dashboard from './components/Dashboard';
 import DoctorProfileModal from './components/DoctorProfileModal';
 import LandingPage from './components/LandingPage';
+import HospitalAdminPortal from './components/HospitalAdminPortal';
 import AuraBackground from './components/AuraBackground';
 import { initialVerifiedDoctors } from './data/doctorData';
 
@@ -27,6 +60,7 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          const initialLib = getStoredVideoLibrary();
           // Filter out deprecated demo patients (Sarah Jenkins, Marcus Chen, Elena Rodriguez)
           const nonOldDemo = parsed.filter(p => !['Sarah Jenkins', 'Marcus Chen', 'Elena Rodriguez'].includes(p.name));
           
@@ -37,25 +71,26 @@ function App() {
             ? { 
                 ...initialPatients[0], 
                 ...existingShirish, 
-                name: 'Shirish Poudel',
-                condition: initialPatients[0].condition,
+                name: existingShirish.name || 'Shirish Poudel',
+                condition: existingShirish.condition || initialPatients[0].condition,
                 activeVideos: (() => {
                   const storedShirish = getStoredPatientExercises('p1', null);
-                  const existingList = (Array.isArray(storedShirish) && storedShirish.length > 0
-                    ? storedShirish
-                    : (Array.isArray(existingShirish?.activeVideos) ? existingShirish.activeVideos : []))
-                    .filter(v => v && !DEPRECATED_EXERCISE_IDS.has(v.id) && !DEPRECATED_EXERCISE_IDS.has(v.videoId));
-                  const updatedExisting = existingList.map(v => {
-                    const fresh = patientExercises.find(e => e.id === v.id || e.id === v.videoId || e.title === v.title);
-                    return fresh && !v.isCustomYoutube ? { ...v, ...fresh, id: v.id || fresh.id, sets: Number(v.sets) || fresh.sets, reps: Number(v.reps) || fresh.reps } : v;
-                  });
-                  const existingTitles = new Set(updatedExisting.map(v => v.title));
-                  const additions = patientExercises.filter(e => !existingTitles.has(e.title));
-                  const mergedVideos = [...updatedExisting, ...additions];
-                  return mergedVideos.length >= 5 ? mergedVideos : [...patientExercises];
+                  if (storedShirish !== null) {
+                    return normalizeAssignedExercises(storedShirish, [], initialLib);
+                  }
+                  if (Array.isArray(existingShirish?.activeVideos)) {
+                    return normalizeAssignedExercises(existingShirish.activeVideos, [], initialLib);
+                  }
+                  return normalizeAssignedExercises(patientExercises, [], initialLib);
                 })(),
-                assignedDoctor: 'Dr. Alex Vance, PT, DPT, PhD', 
-                assignedDoctorId: 'doc_1' 
+                messages: cleanClinicalMessages(existingShirish.messages || [], initialLib),
+                notifications: cleanClinicalNotifications(existingShirish.notifications || [], initialLib),
+                assignedDoctor: existingShirish.assignedDoctor !== undefined
+                  ? existingShirish.assignedDoctor
+                  : initialPatients[0].assignedDoctor,
+                assignedDoctorId: existingShirish.assignedDoctorId !== undefined
+                  ? existingShirish.assignedDoctorId
+                  : (existingShirish.assignedDoctor === null ? null : 'doc_1'),
               } 
             : initialPatients[0];
           
@@ -63,22 +98,31 @@ function App() {
             .filter(p => p.name !== 'Shirish Poudel' && p.id !== 'p1')
             .map(p => ({
               ...p,
-              // Strictly isolate per-patient exercises keyed by exercises_<patientId>; zero global fallback!
-              activeVideos: getStoredPatientExercises(
-                p.id,
-                Array.isArray(p.activeVideos) ? p.activeVideos : []
+              // Strictly isolate per-patient exercises keyed by exercises_<patientId>; filter strictly to verified exercises
+              activeVideos: normalizeAssignedExercises(
+                getStoredPatientExercises(
+                  p.id,
+                  Array.isArray(p.activeVideos) ? p.activeVideos : []
+                ),
+                [],
+                initialLib
               ),
+              messages: cleanClinicalMessages(p.messages || [], initialLib),
+              notifications: cleanClinicalNotifications(p.notifications || [], initialLib),
             }));
-          const merged = [finalShirish, ...userAddedPatients];
+          const merged = [finalShirish, ...userAddedPatients].map(hydratePatientWithRealAnalytics);
           try {
             localStorage.setItem('virtuheal_patients', JSON.stringify(merged));
-            merged.forEach(pt => saveStoredPatientExercises(pt.id, pt.activeVideos || []));
+            merged.forEach(pt => {
+              saveStoredPatientExercises(pt.id, pt.activeVideos || []);
+              saveStoredWorkoutLogs(pt.id, pt.exerciseLogs || []);
+            });
           } catch { }
           return merged;
         }
       }
     } catch { }
-    return initialPatients;
+    return initialPatients.map(hydratePatientWithRealAnalytics);
   });
 
   const [selectedPatientId, setSelectedPatientId] = useState(() => {
@@ -112,11 +156,17 @@ function App() {
   const [targetedNotification, setTargetedNotification] = useState(null);
 
   // Authentication & Active Role State
-  // authRole: 'landing' (Default public experience) | 'patient' | 'doctor'
+  // authRole: 'landing' | 'patient' | 'doctor' | 'admin'
   const [authRole, setAuthRole] = useState(() => {
     try {
+      if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
+        return 'admin';
+      }
       const saved = sessionStorage.getItem('virtuheal_auth_role');
-      if (saved && ['landing', 'patient', 'doctor'].includes(saved)) return saved;
+      if (typeof window !== 'undefined' && window.location.pathname === '/doctor' && saved === 'doctor') {
+        return 'doctor';
+      }
+      if (saved && ['landing', 'patient', 'doctor', 'admin'].includes(saved)) return saved;
       return 'landing';
     } catch {
       return 'landing';
@@ -130,20 +180,19 @@ function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Merge with initialVerifiedDoctors to guarantee updated face profile and credentials for Dr. Sarah Lin, MD
-          const merged = initialVerifiedDoctors.map(initDoc => {
-            const savedDoc = parsed.find(d => d.id === initDoc.id || d.name === initDoc.name);
-            return savedDoc 
-              ? { ...initDoc, ...savedDoc, avatar: initDoc.avatar, degrees: initDoc.degrees, stats: initDoc.stats, certifications: initDoc.certifications, research: initDoc.research, specialties: initDoc.specialties } 
-              : initDoc;
-          });
-          const customDocs = parsed.filter(d => !initialVerifiedDoctors.some(init => init.id === d.id || init.name === d.name));
-          return [...merged, ...customDocs];
+          return ensureInitialDoctorsList(parsed);
         }
       }
     } catch { }
-    return initialVerifiedDoctors;
+    return ensureInitialDoctorsList(initialVerifiedDoctors);
   });
+
+  // Master Hospital Video Library State - shared cleanly between Admin Portal and Doctor Portal
+  const [videoLibrary, setVideoLibrary] = useState(() => getStoredVideoLibrary());
+
+  useEffect(() => {
+    saveStoredVideoLibrary(videoLibrary);
+  }, [videoLibrary]);
 
   const [currentDoctor, setCurrentDoctor] = useState(() => {
     try {
@@ -207,65 +256,98 @@ function App() {
     try {
       localStorage.setItem('virtuheal_patients', JSON.stringify(patients));
       patients.forEach((p) => {
-        if (p?.id) saveStoredPatientExercises(p.id, p.activeVideos || []);
+        if (p?.id) {
+          saveStoredPatientExercises(p.id, p.activeVideos || []);
+          saveStoredWorkoutLogs(p.id, p.exerciseLogs || []);
+          saveStoredPainLogs(p.id, p.painLogs || []);
+        }
       });
     } catch { }
   }, [patients]);
 
-  const handleLogout = () => {
+  const navigateRoute = useCallback((role, pathname) => {
+    setAuthRole(role);
+    try {
+      if (typeof window !== 'undefined' && pathname && window.location.pathname !== pathname) {
+        window.history.pushState({ role }, '', pathname);
+      }
+    } catch { }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      try {
+        const path = window.location.pathname;
+        if (path === '/admin') {
+          setAuthRole('admin');
+        } else if (path === '/doctor') {
+          setAuthRole(sessionStorage.getItem('virtuheal_auth_role') === 'doctor' ? 'doctor' : 'landing');
+        } else {
+          setAuthRole('landing');
+        }
+      } catch { }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleLogout = useCallback(() => {
     try {
       sessionStorage.removeItem('virtuheal_auth_role');
       sessionStorage.removeItem('virtuheal_selected_patient_id');
       sessionStorage.removeItem('virtuheal_doctor_id');
       sessionStorage.removeItem('virtuheal_current_view');
     } catch { }
-    setAuthRole('landing');
-  };
+    navigateRoute('landing', '/');
+  }, [navigateRoute]);
 
-  // Sync initial patient data from backend SQLite API and merge messages
-  useEffect(() => {
-    let isMounted = true;
-    fetchPatients()
+  const refreshPatientsFromServer = useCallback(() => {
+    return fetchPatients()
       .then(data => {
-        if (isMounted && Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
+          const currentLib = getStoredVideoLibrary();
           setPatients(prev => {
             const validData = data.filter(p => !['Sarah Jenkins', 'Marcus Chen', 'Elena Rodriguez'].includes(p.name));
-            if (validData.length === 0) return prev;
             return validData.map(serverPat => {
               const localPat = prev.find(p => p.id === serverPat.id || (p.name === serverPat.name && p.name === 'Shirish Poudel'));
-              const normalizedServerVideos = (serverPat.activeVideos || []).map(v => {
-                let youtubeId = v.youtubeId;
-                if (!youtubeId && v.videoUrl) {
-                  const match = v.videoUrl.match(/(?:embed\/|v=|vi\/|youtu\.be\/|\/v\/)([\w-]{11})/);
-                  if (match) youtubeId = match[1];
-                }
-                return youtubeId ? { ...v, youtubeId } : v;
-              });
+              const normalizedServerVideos = normalizeAssignedExercises(serverPat.activeVideos || [], [], currentLib);
 
               if (!localPat) {
-                return {
+                return hydratePatientWithRealAnalytics({
                   ...serverPat,
-                  activeVideos: Array.isArray(serverPat.activeVideos) ? normalizedServerVideos : [],
-                };
+                  activeVideos: normalizedServerVideos,
+                  messages: cleanClinicalMessages(serverPat.messages || [], currentLib),
+                  notifications: cleanClinicalNotifications(serverPat.notifications || [], currentLib),
+                });
               }
 
-              const serverMsgIds = new Set((serverPat.messages || []).map(m => m.id));
-              const localExtraMsgs = (localPat.messages || []).filter(m => !serverMsgIds.has(m.id));
-              const isShirishDemo = serverPat.id === 'p1' || serverPat.name === 'Shirish Poudel';
+              const cleanServerMsgs = cleanClinicalMessages(serverPat.messages || [], currentLib);
+              const cleanLocalMsgs = cleanClinicalMessages(localPat.messages || [], currentLib);
+              const serverMsgIds = new Set(cleanServerMsgs.map(m => m.id));
+              const localExtraMsgs = cleanLocalMsgs.filter(m => !serverMsgIds.has(m.id));
 
-              return {
+              return hydratePatientWithRealAnalytics({
                 ...serverPat,
                 condition: serverPat.condition || localPat.condition,
-                // Keep Shirish demo working with his videos; for all other patients preserve strict per-patient list (including [])
-                activeVideos: isShirishDemo
-                  ? (normalizedServerVideos.length > 0 ? normalizedServerVideos : localPat.activeVideos)
-                  : (Array.isArray(serverPat.activeVideos) ? normalizedServerVideos : (localPat.activeVideos || [])),
-                messages: [...(serverPat.messages || []), ...localExtraMsgs],
-                assignedDoctor: serverPat.assignedDoctor || localPat.assignedDoctor,
-                assignedDoctorId: serverPat.assignedDoctorId || localPat.assignedDoctorId,
+                activeVideos: serverPat.activeVideos !== undefined
+                  ? normalizedServerVideos
+                  : normalizeAssignedExercises(localPat.activeVideos || [], [], currentLib),
+                messages: [...cleanServerMsgs, ...localExtraMsgs],
+                notifications: cleanClinicalNotifications(
+                  serverPat.notifications ?? localPat.notifications ?? [],
+                  currentLib
+                ),
+                painLogs: serverPat.painLogs ?? localPat.painLogs ?? [],
+                assignedDoctor: serverPat.assignedDoctor !== undefined ? serverPat.assignedDoctor : localPat.assignedDoctor,
+                assignedDoctorId: serverPat.assignedDoctorId !== undefined ? serverPat.assignedDoctorId : localPat.assignedDoctorId,
+                status: serverPat.status || localPat.status || 'active',
                 medicalReport: serverPat.medicalReport || localPat.medicalReport,
-                pin: serverPat.pin || localPat.pin || '1234'
-              };
+                pin: serverPat.pin || localPat.pin || '1234',
+                exerciseLogs: getStoredWorkoutLogs(
+                  serverPat.id,
+                  [...(serverPat.exerciseLogs || []), ...(localPat.exerciseLogs || [])]
+                ),
+              });
             });
           });
           setIsBackendConnected(true);
@@ -274,8 +356,32 @@ function App() {
       .catch(err => {
         console.warn('Backend not currently reachable, continuing with local data:', err.message);
       });
-    return () => { isMounted = false; };
   }, []);
+
+  // Sync initial patient, doctor, and master video library data from PostgreSQL backend
+  useEffect(() => {
+    refreshPatientsFromServer();
+    fetchDoctors()
+      .then((docs) => {
+        if (Array.isArray(docs) && docs.length > 0) {
+          const normalized = ensureInitialDoctorsList(docs);
+          setVerifiedDoctors(normalized);
+          try {
+            localStorage.setItem('virtuheal_doctors', JSON.stringify(normalized));
+          } catch { }
+        }
+      })
+      .catch(() => { });
+    fetchVideos({ includeInactive: 'true' })
+      .then((vids) => {
+        if (Array.isArray(vids) && vids.length > 0) {
+          const normalizedVids = ensureVerifiedVideoLibrary(vids);
+          saveStoredVideoLibrary(normalizedVids);
+          setVideoLibrary(normalizedVids);
+        }
+      })
+      .catch(() => { });
+  }, [refreshPatientsFromServer]);
 
   // Socket.IO real-time listener for patient completions, updates, and messages
   useEffect(() => {
@@ -286,14 +392,38 @@ function App() {
     socket.emit('joinTherapistRoom');
 
     const handlePatientUpdated = (updatedPatient) => {
-      setPatients(prev => prev.map(p => p.id === updatedPatient.id ? updatedPatient : p));
+      if (!updatedPatient?.id) return;
+      const currentLib = getStoredVideoLibrary();
+      setPatients(prev => prev.map(p => {
+        if (p.id !== updatedPatient.id) return p;
+        const nextActiveVideos = normalizeAssignedExercises(
+          updatedPatient.activeVideos !== undefined ? updatedPatient.activeVideos : p.activeVideos,
+          [],
+          currentLib
+        );
+        saveStoredPatientExercises(p.id, nextActiveVideos);
+        return hydratePatientWithRealAnalytics({
+          ...p,
+          ...updatedPatient,
+          messages: cleanClinicalMessages(
+            updatedPatient.messages !== undefined ? updatedPatient.messages : (p.messages || []),
+            currentLib
+          ),
+          notifications: cleanClinicalNotifications(
+            updatedPatient.notifications !== undefined ? updatedPatient.notifications : (p.notifications || []),
+            currentLib
+          ),
+          painLogs: updatedPatient.painLogs ?? p.painLogs ?? [],
+          activeVideos: nextActiveVideos,
+        });
+      }));
     };
 
     const handleIncomingMessage = (payload) => {
       if (!payload) return;
       const message = payload.message || payload;
       const patientId = payload.patientId || message.patientId || message.patient_id;
-      if (!patientId || !message) return;
+      if (!patientId || !message || isGymOrLegacyVideo(message)) return;
 
       const incomingText = (message.text || message.message_text || '').trim();
       const incomingSender = message.sender || message.sender_id || '';
@@ -322,12 +452,40 @@ function App() {
     };
 
     const handleVideoAssigned = ({ patientId, assignment, message }) => {
+      if (!patientId || !assignment || isGymOrLegacyVideo(assignment)) return;
+      const incomingKey = getExerciseDedupKey(assignment);
+      const currentLib = getStoredVideoLibrary();
+
       setPatients(prev => prev.map(p => {
         if (p.id === patientId) {
-          const hasAssignment = p.activeVideos?.some(v => v.id === assignment.id);
-          const nextVideos = hasAssignment ? p.activeVideos : [assignment, ...(p.activeVideos || [])];
-          const hasMessage = p.messages?.some(m => m.id === message.id);
-          const nextMessages = hasMessage ? p.messages : [...(p.messages || []), message];
+          const existingVideos = p.activeVideos || [];
+          const matchedExisting = existingVideos.some(v =>
+            (incomingKey && getExerciseDedupKey(v) === incomingKey) || v.id === assignment.id
+          );
+          const nextVideos = matchedExisting
+            ? normalizeAssignedExercises(
+                existingVideos.map(v =>
+                  ((incomingKey && getExerciseDedupKey(v) === incomingKey) || v.id === assignment.id)
+                    ? { ...v, ...assignment }
+                    : v
+                ),
+                [],
+                currentLib
+              )
+            : normalizeAssignedExercises([assignment, ...existingVideos], [], currentLib);
+
+          const existingMessages = cleanClinicalMessages(p.messages || [], currentLib);
+          const cleanIncomingMsg = message && !isGymOrLegacyVideo(message) ? message : null;
+          const hasMessage = !cleanIncomingMsg || existingMessages.some(m => {
+            if (m.id && cleanIncomingMsg.id && m.id === cleanIncomingMsg.id) return true;
+            const mSender = m.sender || m.sender_id || '';
+            const msgSender = cleanIncomingMsg.sender || cleanIncomingMsg.sender_id || '';
+            const mText = (m.text || m.message_text || '').trim();
+            const msgText = (cleanIncomingMsg.text || cleanIncomingMsg.message_text || '').trim();
+            return mSender === msgSender && mText === msgText && (m.videoUrl || '') === (cleanIncomingMsg.videoUrl || '');
+          });
+          const nextMessages = hasMessage ? existingMessages : [...existingMessages, cleanIncomingMsg];
+
           return {
             ...p,
             activeVideos: nextVideos,
@@ -346,9 +504,9 @@ function App() {
     };
 
     const handlePlanAssignedNotification = (data) => {
-      const notif = data?.notification;
+      const notif = data?.notification || data;
       const pid = data?.patientId || notif?.patientId;
-      if (!notif || !pid) return;
+      if (!notif || !pid || isGymOrLegacyVideo(notif)) return;
 
       setPatients(prev => prev.map(p => {
         if (p.id === pid) {
@@ -362,20 +520,69 @@ function App() {
       }));
     };
 
+    const handlePatientDeleted = ({ id }) => {
+      if (!id) return;
+      setPatients(prev => prev.filter(p => p.id !== id));
+    };
+
+    const handleDoctorUpdated = (updatedDoc) => {
+      if (!updatedDoc?.id) return;
+      setVerifiedDoctors(prev => {
+        const exists = prev.some(d => d.id === updatedDoc.id);
+        const next = exists
+          ? prev.map(d => d.id === updatedDoc.id ? { ...d, ...updatedDoc } : d)
+          : [updatedDoc, ...prev];
+        try {
+          localStorage.setItem('virtuheal_doctors', JSON.stringify(next));
+        } catch { }
+        return next;
+      });
+      setCurrentDoctor(curr => (curr?.id === updatedDoc.id ? { ...curr, ...updatedDoc } : curr));
+    };
+
+    const handlePainLogsUpdated = (payload) => {
+      if (!payload?.patientId || !Array.isArray(payload.painLogs)) return;
+      setPatients(prev => prev.map(p => (
+        p.id === payload.patientId ? { ...p, painLogs: payload.painLogs } : p
+      )));
+    };
+
+    const handleVideoLibraryUpdated = () => {
+      fetchVideos({ includeInactive: 'true' })
+        .then((vids) => {
+          if (Array.isArray(vids)) {
+            const normalizedVids = ensureVerifiedVideoLibrary(vids);
+            saveStoredVideoLibrary(normalizedVids);
+            setVideoLibrary(normalizedVids);
+          }
+        })
+        .catch(() => { });
+    };
+
     socket.on('patient_created', handlePatientCreated);
     socket.on('patient_updated', handlePatientUpdated);
+    socket.on('patient_deleted', handlePatientDeleted);
+    socket.on('doctor_updated', handleDoctorUpdated);
+    socket.on('pain_logs_updated', handlePainLogsUpdated);
+    socket.on('video_library_updated', handleVideoLibraryUpdated);
     socket.on('global_message', handleIncomingMessage);
     socket.on('new_message', handleIncomingMessage);
     socket.on('video_assigned', handleVideoAssigned);
     socket.on('plan_assigned_notification', handlePlanAssignedNotification);
+    socket.on('plan_notification', handlePlanAssignedNotification);
 
     return () => {
       socket.off('patient_created', handlePatientCreated);
       socket.off('patient_updated', handlePatientUpdated);
+      socket.off('patient_deleted', handlePatientDeleted);
+      socket.off('doctor_updated', handleDoctorUpdated);
+      socket.off('pain_logs_updated', handlePainLogsUpdated);
+      socket.off('video_library_updated', handleVideoLibraryUpdated);
       socket.off('global_message', handleIncomingMessage);
       socket.off('new_message', handleIncomingMessage);
       socket.off('video_assigned', handleVideoAssigned);
       socket.off('plan_assigned_notification', handlePlanAssignedNotification);
+      socket.off('plan_notification', handlePlanAssignedNotification);
     };
   }, []);
 
@@ -395,15 +602,26 @@ function App() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
-  const activeDoctor = currentDoctor || verifiedDoctors[0] || initialVerifiedDoctors[0];
+  const activeVerifiedDoctors = verifiedDoctors.filter(d => d.status !== 'suspended');
+  const activeDoctor = currentDoctor || activeVerifiedDoctors[0] || verifiedDoctors[0] || initialVerifiedDoctors[0];
   const selectedPatient = selectedPatientId 
     ? (patients.find(p => p.id === selectedPatientId) || null)
     : (authRole === 'doctor' 
         ? (patients.find(p => isPatientAssignedToDoctor(p, activeDoctor)) || null) 
         : (patients[0] || initialPatients[0]));
 
+  // Derive safe access role cleanly without calling setState in useEffect
+  const effectiveAuthRole =
+    (authRole === 'doctor' && activeDoctor?.status === 'suspended') ||
+    (authRole === 'patient' && selectedPatient?.status === 'deactivated')
+      ? 'landing'
+      : authRole;
+
   const handleAddPatient = (newPatient) => {
-    const isolatedVideos = Array.isArray(newPatient.activeVideos) ? newPatient.activeVideos : [];
+    const isolatedVideos = normalizeAssignedExercises(
+      Array.isArray(newPatient.activeVideos) ? newPatient.activeVideos : [],
+      []
+    );
     const matchedDoc = verifiedDoctors.find((d) =>
       d.id === newPatient.assignedDoctorId ||
       (newPatient.assignedDoctor && (
@@ -411,14 +629,16 @@ function App() {
         newPatient.assignedDoctor.toLowerCase().includes(d.name.toLowerCase())
       ))
     );
-    const cleanPatient = {
+    const cleanPatient = hydratePatientWithRealAnalytics({
       ...newPatient,
       pin: (newPatient.pin || '1234').trim(),
       assignedDoctorId: newPatient.assignedDoctorId || matchedDoc?.id || null,
       activeVideos: isolatedVideos,
-    };
+      exerciseLogs: Array.isArray(newPatient.exerciseLogs) ? newPatient.exerciseLogs : [],
+    });
 
     saveStoredPatientExercises(cleanPatient.id, isolatedVideos);
+    saveStoredWorkoutLogs(cleanPatient.id, cleanPatient.exerciseLogs || []);
 
     setPatients(prev => {
       const exists = prev.some(p => p.id === cleanPatient.id);
@@ -496,7 +716,7 @@ function App() {
     return doctorWithTime;
   };
 
-  const handleUpdatePatient = (updatedOrFn) => {
+  const handleUpdatePatient = useCallback((updatedOrFn) => {
     setPatients(prev => {
       let updated;
       if (typeof updatedOrFn === 'function') {
@@ -512,7 +732,7 @@ function App() {
       } catch { }
       return updated;
     });
-  };
+  }, []);
 
   const handleSendMessage = async (patientId, text, videoUrl = null, thumbnail = null, title = null, customId = null) => {
     const messageId = customId || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -564,10 +784,22 @@ function App() {
     const sets = Number(videoObj.sets) || 3;
     const reps = Number(videoObj.reps) || 10;
     const notes = videoObj.notes || 'Perform controlled repetitions and maintain steady breathing.';
+    const incomingKey = getExerciseDedupKey(videoObj);
+
+    const targetPatient = patients.find(p => p.id === patientId);
+    const alreadyPrescribed = (targetPatient?.activeVideos || []).some(v =>
+      incomingKey && getExerciseDedupKey(v) === incomingKey
+    );
+    if (alreadyPrescribed) {
+      return { duplicatePrevented: true };
+    }
 
     const optimisticActiveVideo = {
       ...videoObj,
       id: `assign-${Date.now()}`,
+      videoId: incomingKey || videoObj.videoId || videoObj.id,
+      configId: incomingKey || videoObj.configId,
+      trackingPreset: incomingKey || videoObj.trackingPreset,
       sets,
       reps,
       notes,
@@ -593,42 +825,24 @@ function App() {
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    const firstVideoThumbnail = videoObj.thumbnail || 
-      (videoObj.youtubeId ? `https://img.youtube.com/vi/${videoObj.youtubeId}/hqdefault.jpg` : null) ||
-      'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg';
-
-    const planNotification = {
-      id: `plan-notif-${Date.now()}`,
-      patientId,
-      patientName: patients.find(p => p.id === patientId)?.name || 'Patient',
-      patientCondition: patients.find(p => p.id === patientId)?.condition || 'Rehabilitation',
-      title: `New Exercise Plan: ${videoObj.title}`,
-      exerciseTitle: videoObj.title,
-      message: `Dr. Alex Vance prescribed "${videoObj.title}" (${sets} sets × ${reps} reps).`,
-      thumbnail: firstVideoThumbnail,
-      videoUrl: videoObj.videoUrl,
-      youtubeId: videoObj.youtubeId,
-      videoId: videoObj.id || videoObj.videoId,
-      sets,
-      reps,
-      notes,
-      type: 'plan',
-      time: 'Just now',
-      isUnread: true,
-      createdAt: new Date().toISOString()
-    };
-
-    // Optimistic update & strict per-patient persistence (`exercises_<patientId>`)
+    // Optimistic update & strict per-patient persistence (`exercises_<patientId>`) with strict dedup
     setPatients(prevPatients => {
       const updated = prevPatients.map(patient => {
         if (patient.id === patientId) {
-          const nextVideos = [optimisticActiveVideo, ...(patient.activeVideos || [])];
+          const existing = patient.activeVideos || [];
+          const hasExercise = incomingKey && existing.some(v => getExerciseDedupKey(v) === incomingKey);
+          if (hasExercise) return patient;
+
+          const nextVideos = normalizeAssignedExercises([optimisticActiveVideo, ...existing], []);
           saveStoredPatientExercises(patientId, nextVideos);
+
+          const existingMsgs = patient.messages || [];
+          const hasOptimisticMsg = existingMsgs.some(m => m.id === optimisticChatMessage.id);
+
           return {
             ...patient,
             activeVideos: nextVideos,
-            messages: [...(patient.messages || []), optimisticChatMessage],
-            notifications: [planNotification, ...(patient.notifications || [])]
+            messages: hasOptimisticMsg ? existingMsgs : [...existingMsgs, optimisticChatMessage],
           };
         }
         return patient;
@@ -639,65 +853,52 @@ function App() {
       return updated;
     });
 
-    // Real-time WebSocket transmission to patient portal
-    const socket = getSocket();
-    if (socket && socket.connected) {
-      socket.emit('sendMessage', {
-        patient_id: patientId,
-        patientId: patientId,
-        sender_id: 'doctor',
-        receiver_id: patientId,
-        sender: 'doctor',
-        message_text: prescriptionText,
-        text: prescriptionText,
-        videoUrl: videoObj.videoUrl,
-        thumbnail: firstVideoThumbnail,
-        title: videoObj.title,
-        sets,
-        reps,
-        notes,
-        isPlan: true,
-        timestamp: optimisticChatMessage.timestamp
-      });
-      socket.emit('plan_assigned_notification', {
-        patientId,
-        notification: planNotification,
-        assignment: optimisticActiveVideo
-      });
-    }
-
-    // Persist to backend
+    // Persist to backend (backend emits video_assigned once; avoid duplicate client socket emissions)
     try {
       const result = await assignVideo(patientId, {
-        videoId: videoObj.videoId || videoObj.id,
+        videoId: incomingKey || videoObj.videoId || videoObj.id,
         youtubeId: videoObj.youtubeId,
         title: videoObj.title,
         duration: videoObj.duration,
         thumbnail: videoObj.thumbnail,
         videoUrl: videoObj.videoUrl,
-        trackingPreset: videoObj.trackingPreset,
-        configId: videoObj.configId,
+        trackingPreset: incomingKey || videoObj.trackingPreset,
+        configId: incomingKey || videoObj.configId,
         category: videoObj.category,
         sets,
         reps,
         notes
       });
-      if (result?.assignment && result?.message) {
+      if (result?.assignment) {
         const mergedAssignment = {
           ...optimisticActiveVideo,
           ...result.assignment,
-          trackingPreset: result.assignment.trackingPreset || videoObj.trackingPreset,
-          configId: result.assignment.configId || videoObj.configId,
+          trackingPreset: result.assignment.trackingPreset || incomingKey || videoObj.trackingPreset,
+          configId: result.assignment.configId || incomingKey || videoObj.configId,
           youtubeId: result.assignment.youtubeId || videoObj.youtubeId,
           channelTitle: videoObj.channelTitle,
         };
         setPatients(prevPatients => {
           const updated = prevPatients.map(patient => {
             if (patient.id === patientId) {
+              const nextVideos = normalizeAssignedExercises(
+                (patient.activeVideos || []).map(v =>
+                  (v.id === optimisticActiveVideo.id || (incomingKey && getExerciseDedupKey(v) === incomingKey))
+                    ? mergedAssignment
+                    : v
+                ),
+                []
+              );
+              const nextMessages = result.message
+                ? (patient.messages || []).map(m =>
+                    m.id === optimisticChatMessage.id ? { ...result.message, sets, reps, notes, isPlan: true } : m
+                  )
+                : (patient.messages || []);
+
               return {
                 ...patient,
-                activeVideos: (patient.activeVideos || []).map(v => v.id === optimisticActiveVideo.id ? mergedAssignment : v),
-                messages: (patient.messages || []).map(m => m.id === optimisticChatMessage.id ? { ...result.message, sets, reps, notes, isPlan: true } : m)
+                activeVideos: nextVideos,
+                messages: nextMessages,
               };
             }
             return patient;
@@ -708,59 +909,156 @@ function App() {
           return updated;
         });
       }
+      return result;
     } catch (err) {
       console.warn('Assignment saved locally, server offline:', err.message);
+      return null;
     }
   };
 
   const handleNavigateEnvironment = (targetEnv, view = null) => {
     if (targetEnv === 'landing') {
-      setAuthRole('landing');
+      navigateRoute('landing', '/');
+    } else if (targetEnv === 'admin') {
+      navigateRoute('admin', '/admin');
     } else if (targetEnv === 'patient') {
       const patientId = patients[0]?.id || 'p1';
       setSelectedPatientId(patientId);
-      setAuthRole('patient');
+      navigateRoute('patient', '/');
       setCurrentView('portal');
-    } else if (targetEnv === 'doctor') {
-      const doctor = verifiedDoctors[0] || initialVerifiedDoctors[0];
-      handleDoctorLoginSuccess(doctor);
-      setAuthRole('doctor');
-      setCurrentView(view || 'patients');
-    } else if (targetEnv === 'analytics') {
-      const doctor = verifiedDoctors[0] || initialVerifiedDoctors[0];
-      handleDoctorLoginSuccess(doctor);
-      setAuthRole('doctor');
-      setCurrentView('analytics');
+    } else if (targetEnv === 'doctor' || targetEnv === 'analytics') {
+      if (authRole === 'doctor' && activeDoctor && activeDoctor.status !== 'suspended') {
+        navigateRoute('doctor', '/doctor');
+        setCurrentView(targetEnv === 'analytics' ? 'analytics' : (view || 'patients'));
+      } else {
+        navigateRoute('landing', '/staff');
+      }
     }
   };
 
 
   // ==============================================================
+  // 0. HOSPITAL ADMIN PORTAL (/admin - Passcode Protected)
+  // ==============================================================
+  if (effectiveAuthRole === 'admin') {
+    return (
+      <HospitalAdminPortal
+        doctors={verifiedDoctors}
+        patients={patients}
+        videos={videoLibrary}
+        onSyncDoctors={(nextDoctors) => {
+          const normalized = ensureInitialDoctorsList(nextDoctors);
+          setVerifiedDoctors(normalized);
+          setCurrentDoctor((curr) => (curr ? normalized.find((d) => d.id === curr.id) || curr : curr));
+        }}
+        onSyncPatients={(nextPatients) => {
+          const currentLib = getStoredVideoLibrary();
+          const hydrated = (Array.isArray(nextPatients) ? nextPatients : []).map((p) => {
+            const resolved = getPatientAssignedDoctor(p, verifiedDoctors);
+            const cleanVideos = normalizeAssignedExercises(
+              Array.isArray(p.activeVideos) ? p.activeVideos : [],
+              [],
+              currentLib
+            );
+            saveStoredPatientExercises(p.id, cleanVideos);
+            return hydratePatientWithRealAnalytics({
+              ...p,
+              messages: cleanClinicalMessages(p.messages || [], currentLib),
+              notifications: cleanClinicalNotifications(p.notifications || [], currentLib),
+              assignedDoctorId:
+                p.assignedDoctorId !== undefined ? p.assignedDoctorId : resolved.assignedDoctorId,
+              assignedDoctor:
+                p.assignedDoctor !== undefined ? p.assignedDoctor : resolved.assignedDoctor,
+              activeVideos: cleanVideos,
+            });
+          });
+          setPatients(hydrated);
+        }}
+        onSyncVideos={(nextVideos, preserveCustomDeletions = false) => {
+          const normalized = preserveCustomDeletions
+            ? (Array.isArray(nextVideos) ? nextVideos : [])
+            : ensureVerifiedVideoLibrary(nextVideos);
+          saveStoredVideoLibrary(normalized);
+          setVideoLibrary(normalized);
+        }}
+        onExitToLanding={() => navigateRoute('landing', '/')}
+        onDataSynced={(data) => {
+          const activeRoster = Array.isArray(data?.doctors)
+            ? ensureInitialDoctorsList(data.doctors)
+            : verifiedDoctors;
+
+          if (Array.isArray(data?.doctors)) {
+            setVerifiedDoctors(activeRoster);
+            setCurrentDoctor((curr) =>
+              curr ? activeRoster.find((d) => d.id === curr.id) || curr : curr
+            );
+          }
+
+          if (Array.isArray(data?.patients)) {
+            const nextLib = Array.isArray(data?.videos)
+              ? ensureVerifiedVideoLibrary(data.videos)
+              : getStoredVideoLibrary();
+            const hydrated = data.patients.map((p) => {
+              const resolved = getPatientAssignedDoctor(p, activeRoster);
+              const cleanVideos = normalizeAssignedExercises(
+                Array.isArray(p.activeVideos) ? p.activeVideos : [],
+                [],
+                nextLib
+              );
+              saveStoredPatientExercises(p.id, cleanVideos);
+              return hydratePatientWithRealAnalytics({
+                ...p,
+                messages: cleanClinicalMessages(p.messages || [], nextLib),
+                notifications: cleanClinicalNotifications(p.notifications || [], nextLib),
+                assignedDoctorId:
+                  p.assignedDoctorId !== undefined ? p.assignedDoctorId : resolved.assignedDoctorId,
+                assignedDoctor:
+                  p.assignedDoctor !== undefined ? p.assignedDoctor : resolved.assignedDoctor,
+                activeVideos: cleanVideos,
+              });
+            });
+            setPatients(hydrated);
+          }
+
+          if (Array.isArray(data?.videos)) {
+            const normalizedVids = ensureVerifiedVideoLibrary(data.videos);
+            saveStoredVideoLibrary(normalizedVids);
+            setVideoLibrary(normalizedVids);
+          }
+        }}
+      />
+    );
+  }
+
+  // ==============================================================
   // 1. PUBLIC LANDING PAGE (VIEWABLE VIA 'landing' TAB)
   // ==============================================================
-  if (!authRole || authRole === 'landing') {
+  if (!effectiveAuthRole || effectiveAuthRole === 'landing') {
     return (
       <>
         <LandingPage
           patients={patients}
-          verifiedDoctors={verifiedDoctors}
+          verifiedDoctors={activeVerifiedDoctors}
+          allDoctors={verifiedDoctors}
           onPatientLogin={(patientId) => {
             setSelectedPatientId(patientId || 'p1');
-            setAuthRole('patient');
+            navigateRoute('patient', '/');
             setCurrentView('portal');
           }}
           onPatientRegister={(newPatient) => {
             handleAddPatient(newPatient);
-            setAuthRole('patient');
+            navigateRoute('patient', '/');
             setCurrentView('portal');
           }}
           onDoctorLogin={(doctorProfile, targetView = 'patients') => {
-            handleDoctorLoginSuccess(doctorProfile || verifiedDoctors[0]);
-            setAuthRole('doctor');
+            const target = doctorProfile || activeVerifiedDoctors[0];
+            if (target?.status === 'suspended') return;
+            handleDoctorLoginSuccess(target);
+            navigateRoute('doctor', '/doctor');
             setCurrentView(targetView || 'patients');
           }}
           onDoctorRegister={handleOnboardDoctorToRoster}
-          onNavigateEnvironment={handleNavigateEnvironment}
+          onOpenAdmin={() => navigateRoute('admin', '/admin')}
           isBackendConnected={isBackendConnected}
         />
       </>
@@ -770,11 +1068,11 @@ function App() {
   // ==============================================================
   // 2. PATIENT RECOVERY PORTAL (PURE PATIENT EXPERIENCE)
   // ==============================================================
-  if (authRole === 'patient') {
+  if (effectiveAuthRole === 'patient') {
     return (
-      <div className="flex flex-col h-screen font-sans text-slate-900 overflow-hidden relative">
+      <div className="flex flex-col h-screen w-full min-w-0 font-sans text-slate-900 overflow-hidden relative">
         <AuraBackground isFixed={true} />
-        <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
+        <div className="relative z-10 flex flex-col flex-1 min-h-0 min-w-0 w-full overflow-hidden">
           <TopNav
             authRole="patient"
             currentView="portal"
@@ -785,11 +1083,12 @@ function App() {
             onOpenLanding={() => setAuthRole('landing')}
             onNavigateEnvironment={handleNavigateEnvironment}
           />
-          <div className="flex flex-1 overflow-hidden">
+          <div className="flex flex-1 min-h-0 min-w-0 w-full overflow-hidden">
             <PatientPortal
               patient={selectedPatient}
               patients={patients}
-              verifiedDoctors={verifiedDoctors}
+              verifiedDoctors={activeVerifiedDoctors}
+              videoLibrary={videoLibrary}
               onSelectPatient={(id) => setSelectedPatientId(id)}
               onUpdatePatient={handleUpdatePatient}
               onAddPatient={handleAddPatient}
@@ -806,9 +1105,9 @@ function App() {
   // 3. DOCTOR & CLINICIAN WORKSPACE (PURE DOCTOR EXPERIENCE)
   // ==============================================================
   return (
-    <div className="flex flex-col h-screen font-sans text-slate-900 overflow-hidden relative">
+    <div className="flex flex-col h-screen w-full min-w-0 font-sans text-slate-900 overflow-hidden relative">
       <AuraBackground isFixed={true} />
-      <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
+      <div className="relative z-10 flex flex-col flex-1 min-h-0 min-w-0 w-full overflow-hidden">
         <TopNav
           authRole="doctor"
           currentView={currentView}
@@ -858,6 +1157,7 @@ function App() {
               <PatientWorkspace
                 patient={selectedPatient}
                 patients={patients}
+                videoLibrary={videoLibrary}
                 onSendMessage={handleSendMessage}
                 onAssignVideo={handleAssignVideo}
                 onUpdatePatient={handleUpdatePatient}

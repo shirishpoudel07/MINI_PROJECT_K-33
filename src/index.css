@@ -24,6 +24,10 @@ body {
   min-height: 100vh;
 }
 
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
 /* Fixed Aura Background Backdrop (stays pinned to viewport, eliminates 4500px scroll repainting) */
 .aura-fixed-backdrop {
   position: fixed !important;
@@ -39,16 +43,16 @@ body {
   will-change: transform;
 }
 
-/* Layer 1 - multiply */
+/* Layer 1 - multiply (pale glacier cyan wash) */
 .aura-layer-1 {
   position: absolute;
   inset: 0;
   background: linear-gradient(180deg,
-      rgba(186, 230, 253, 0.42) 0%,
-      rgba(200, 230, 255, 0.30) 22%,
-      rgba(255, 255, 255, 0.25) 38%,
-      rgb(150, 200, 255) 68%,
-      rgb(100, 130, 200) 100%);
+      rgba(186, 230, 253, 0.36) 0%,
+      rgba(204, 236, 255, 0.28) 28%,
+      rgba(224, 242, 254, 0.22) 55%,
+      rgba(150, 200, 255, 0.45) 82%,
+      rgba(100, 149, 215, 0.48) 100%);
   mix-blend-mode: multiply;
   filter: blur(45px);
   transform: translate3d(0, 0, 0);
@@ -57,18 +61,50 @@ body {
   contain: strict;
 }
 
-/* Layer 2 - multiply */
+/* Layer 2 - multiply (diagonal arctic drift) */
 .aura-layer-2 {
   position: absolute;
   inset: 0;
   background: linear-gradient(165deg,
-      rgba(190, 235, 255, 0.45) 0%,
-      rgba(200, 230, 255, 0.35) 28%,
-      rgba(255, 255, 255, 0.50) 56%,
-      rgb(150, 200, 255) 82%,
-      rgb(100, 130, 200) 100%);
+      rgba(190, 235, 255, 0.34) 0%,
+      rgba(210, 238, 255, 0.24) 36%,
+      rgba(255, 255, 255, 0) 64%,
+      rgba(147, 197, 253, 0.36) 86%,
+      rgba(96, 145, 210, 0.38) 100%);
   mix-blend-mode: multiply;
   filter: blur(45px);
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
+  pointer-events: none;
+  contain: strict;
+}
+
+/* Layer 3 - screen (soft icy shimmer highlight) */
+.aura-layer-3 {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 72% 58% at 72% 24%,
+      rgba(224, 242, 254, 0.55) 0%,
+      rgba(186, 230, 253, 0.28) 45%,
+      rgba(255, 255, 255, 0) 78%);
+  mix-blend-mode: screen;
+  filter: blur(40px);
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
+  pointer-events: none;
+  contain: strict;
+}
+
+/* Layer 4 - soft-light (coastal azure depth wash) */
+.aura-layer-4 {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 68% 55% at 18% 78%,
+      rgba(56, 189, 248, 0.20) 0%,
+      rgba(125, 211, 252, 0.14) 48%,
+      rgba(255, 255, 255, 0) 80%);
+  mix-blend-mode: soft-light;
+  filter: blur(48px);
   transform: translate3d(0, 0, 0);
   -webkit-transform: translate3d(0, 0, 0);
   pointer-events: none;
@@ -79,8 +115,34 @@ body {
 @media (min-width: 768px) {
 
   .aura-layer-1,
-  .aura-layer-2 {
+  .aura-layer-2,
+  .aura-layer-3,
+  .aura-layer-4 {
     filter: blur(55px);
+  }
+}
+
+/* Subtle breathing vertical float (±6px over 6s ease-in-out) */
+@keyframes heroFloat {
+
+  0%,
+  100% {
+    transform: translate3d(0, -6px, 0);
+  }
+
+  50% {
+    transform: translate3d(0, 6px, 0);
+  }
+}
+
+.animate-hero-float {
+  animation: heroFloat 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-hero-float {
+    animation: none;
   }
 }
 
@@ -92,7 +154,11 @@ body {
 
 @layer utilities {
   .glass {
-    @apply bg-white/70 backdrop-blur-md border border-white/50 shadow-sm;
+    background-color: rgba(255, 255, 255, 0.7);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.5);
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   }
 
   .glass-frosted {
@@ -120,7 +186,10 @@ body {
   }
 
   .glass-dark {
-    @apply bg-slate-900/80 backdrop-blur-md border border-slate-700/50;
+    background-color: rgba(15, 23, 42, 0.8);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(51, 65, 85, 0.5);
   }
 }
 
@@ -155,6 +224,10 @@ body {
 
 .scrollbar-thin::-webkit-scrollbar-thumb:hover {
   background-color: rgba(14, 165, 233, 0.48);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 /* =========================================================================

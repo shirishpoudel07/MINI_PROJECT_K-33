@@ -7,11 +7,35 @@ generator client {
   provider = "prisma-client-js"
 }
 
+model Doctor {
+  id             String   @id
+  name           String
+  shortName      String?
+  email          String   @unique
+  passwordHash   String?
+  pin            String   @default("1234")
+  role           String   @default("doctor")
+  specialization String
+  license        String
+  title          String?
+  department     String?
+  clinic         String?
+  avatar         String?
+  status         String   @default("active")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
 model Patient {
   id                String         @id
   name              String
+  email             String?        @unique
+  passwordHash      String?
+  pin               String         @default("1234")
   condition         String
   assignedDoctor    String?
+  assignedDoctorId  String?
+  status            String         @default("active")
   medicalReport     String?
   adherenceScore    Int            @default(0)
   consistencyStreak Int            @default(0)
@@ -23,20 +47,27 @@ model Patient {
   progressData      Progress[]
   notifications     Notification[]
   exerciseLogs      ExerciseLog[]
+  painLogs          PainLog[]
 }
 
 model ExerciseVideo {
-  id          String        @id
-  title       String
-  duration    String
-  thumbnail   String
-  videoUrl    String
-  category    String?
-  description String?
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id             String        @id
+  title          String
+  duration       String
+  thumbnail      String
+  videoUrl       String
+  sourceType     String        @default("embed")
+  trackerProfile String        @default("seated_elbow_flexion")
+  defaultSets    Int           @default(3)
+  defaultReps    Int           @default(10)
+  instructions   String?
+  isActive       Boolean       @default(true)
+  category       String?
+  description    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
-  assignments Assignment[]
+  assignments    Assignment[]
 }
 
 model Assignment {
@@ -65,7 +96,7 @@ model Assignment {
 model ExerciseLog {
   id           String      @id
   patientId    String
-  assignmentId String
+  assignmentId String?
   title        String
   painLevel    Int         @default(0)
   sets         Int         @default(3)
@@ -74,7 +105,23 @@ model ExerciseLog {
   completedAt  DateTime    @default(now())
 
   patient      Patient     @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  assignment   Assignment  @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  assignment   Assignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+}
+
+model PainLog {
+  id         String   @id
+  patientId  String
+  exerciseId String?
+  zoneId     String
+  sensation  String
+  severity   Int
+  notes      String?
+  createdAt  DateTime @default(now())
+
+  patient    Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, createdAt])
+  @@map("pain_logs")
 }
 
 model Message {

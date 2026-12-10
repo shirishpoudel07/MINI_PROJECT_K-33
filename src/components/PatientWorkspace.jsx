@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import ChatInterface from './ChatInterface';
 import VideoAssignment from './VideoAssignment';
+import DoctorPainHeatmap from './DoctorPainHeatmap';
 import MedicalReportModal from './MedicalReportModal';
 import PlanOfVideosModal from './PlanOfVideosModal';
 import { 
@@ -14,13 +15,18 @@ import {
   Stethoscope,
   Lock,
   ShieldAlert,
-  Users
+  Users,
+  AlertTriangle
 } from 'lucide-react';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
+import { computePatientAnalytics } from '../utils/workoutAnalytics';
+import { evaluatePainRedFlags, getStoredPainLogs } from '../utils/painAnalytics';
+import { fetchPainLogs, getSocket } from '../api/client';
 
 export default function PatientWorkspace({ 
   patient, 
   patients = [],
+  videoLibrary = null,
   onSendMessage, 
   onAssignVideo, 
   onUpdatePatient,
@@ -28,18 +34,56 @@ export default function PatientWorkspace({
   onClearTargetedNotification = null,
   currentDoctor = null
 }) {
-  // 'split' (Priority: Chat First on Left + Plan Studio Aside on Right - Default!) | 'chat' (Full Chat) | 'plan' (Full Plan)
+  // 'split' | 'chat' | 'plan' | 'pain'
   const [workspaceMode, setWorkspaceMode] = useState('split');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const [selectedPlanModalVideo, setSelectedPlanModalVideo] = useState(null);
   const [prevNotif, setPrevNotif] = useState(targetedNotification);
+  const [livePainState, setLivePainState] = useState(null);
 
-  // Auto-switch to chat when clicking a notification
+  const patientId = patient?.id;
+  useEffect(() => {
+    if (!patientId) return undefined;
+    let isMounted = true;
+    fetchPainLogs(patientId, 'all')
+      .then((res) => {
+        if (isMounted && Array.isArray(res?.logs)) {
+          setLivePainState({ patientId, logs: res.logs });
+        }
+      })
+      .catch(() => {});
+
+    const socket = getSocket();
+    const handlePainUpdated = (payload) => {
+      if (payload?.patientId === patientId && Array.isArray(payload.painLogs)) {
+        setLivePainState({ patientId, logs: payload.painLogs });
+      }
+    };
+    if (socket) socket.on('pain_logs_updated', handlePainUpdated);
+    return () => {
+      isMounted = false;
+      if (socket) socket.off('pain_logs_updated', handlePainUpdated);
+    };
+  }, [patientId]);
+
+  const patientPainLogs = patient?.painLogs;
+  const effectivePainLogs = useMemo(() => {
+    const serverLogs =
+      livePainState?.patientId === patientId && Array.isArray(livePainState.logs)
+        ? livePainState.logs
+        : [];
+    const baseLogs = Array.isArray(patientPainLogs) ? patientPainLogs : [];
+    return getStoredPainLogs(patientId, [...serverLogs, ...baseLogs]);
+  }, [livePainState, patientId, patientPainLogs]);
+
+  const painRedFlag = useMemo(() => evaluatePainRedFlags(effectivePainLogs), [effectivePainLogs]);
+
+  // Auto-switch workspace tab when clicking a notification or action inside notification modal
   if (targetedNotification !== prevNotif) {
     setPrevNotif(targetedNotification);
     if (targetedNotification) {
-      setWorkspaceMode('chat');
+      setWorkspaceMode(targetedNotification.workspaceTab || 'chat');
     }
   }
 
@@ -131,6 +175,7 @@ export default function PatientWorkspace({
   }
 
   const patientInitials = patient.name?.split(' ').map(n => n[0]).join('') || 'PT';
+  const patientAnalytics = computePatientAnalytics(patient);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-transparent relative overflow-hidden font-sans">
@@ -165,14 +210,18 @@ export default function PatientWorkspace({
             {/* Row 2: Vitals & Clinician pill */}
             <div className="flex items-center gap-2 mt-0.5">
               <span className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold border ${
-                patient.adherenceScore >= 80 
+                patientAnalytics.consistencyPct >= 80 
                   ? 'bg-sky-50 text-sky-700 border-sky-200' 
-                  : patient.adherenceScore >= 60 
+                  : patientAnalytics.consistencyPct >= 60 
                     ? 'bg-amber-50 text-amber-700 border-amber-200' 
                     : 'bg-rose-50 text-rose-700 border-rose-200'
               }`}>
                 <Activity size={10} className="shrink-0" />
-                <span>{patient.adherenceScore}% Adherence</span>
+                <span>{patientAnalytics.consistencyPct}% Consistency</span>
+              </span>
+
+              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-orange-50 text-orange-700 border border-orange-200">
+                {patientAnalytics.streak}d Streak
               </span>
 
               <span className="text-slate-300">•</span>
@@ -236,6 +285,26 @@ export default function PatientWorkspace({
               <span>Exercise Plan ({patient.activeVideos?.length || 0})</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('pain')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                workspaceMode === 'pain'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Visual Upper-Body Pain Body-Map & Heatmap"
+            >
+              <HeartPulse size={13} />
+              <span>Pain Heatmap</span>
+              {painRedFlag.isRedFlag && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                  <AlertTriangle size={9} />
+                  High Pain Alert
+                </span>
+              )}
+            </button>
+
             {/* Split View toggle: Chat First on Left, Plan Aside on Right */}
             <button
               type="button"
@@ -270,8 +339,8 @@ export default function PatientWorkspace({
         }`}>
           
           {/* Column 1: PRIORITY CHAT INTERFACE (CHAT FIRST!) */}
-          {workspaceMode !== 'plan' && (
-            <div className={`min-h-[500px] lg:min-h-0 h-full flex flex-col transition-all duration-300 animate-fade-in ${
+          {(workspaceMode === 'split' || workspaceMode === 'chat') && (
+            <div className={`min-h-[500px] lg:min-h-0 min-w-0 h-full flex flex-col transition-all duration-300 animate-fade-in ${
               workspaceMode === 'split' ? 'xl:col-span-6 w-full' : 'w-full'
             }`}>
               <ChatInterface 
@@ -289,13 +358,15 @@ export default function PatientWorkspace({
           )}
 
           {/* Column 2: ASIDE EXERCISE PLAN STUDIO (BUILD PLANS ASIDE!) */}
-          {workspaceMode !== 'chat' && (
-            <div className={`min-h-[500px] lg:min-h-0 h-full flex flex-col transition-all duration-300 animate-fade-in overflow-hidden ${
+          {(workspaceMode === 'split' || workspaceMode === 'plan') && (
+            <div className={`min-h-[500px] lg:min-h-0 min-w-0 h-full flex flex-col transition-all duration-300 animate-fade-in overflow-hidden ${
               workspaceMode === 'split' ? 'xl:col-span-6 w-full' : 'w-full'
             }`}>
               <VideoAssignment 
                 patient={patient}
                 patients={patients}
+                videoLibrary={videoLibrary}
+                currentDoctor={currentDoctor}
                 onAssignVideo={onAssignVideo}
                 onToggleCollapse={() => setWorkspaceMode('chat')}
                 isExpanded={workspaceMode === 'plan'}
@@ -304,6 +375,11 @@ export default function PatientWorkspace({
                 onSwitchToChat={() => setWorkspaceMode('chat')}
               />
             </div>
+          )}
+
+          {/* Visual Pain Body-Map / Heatmap View */}
+          {workspaceMode === 'pain' && (
+            <DoctorPainHeatmap patient={patient} />
           )}
           
         </div>

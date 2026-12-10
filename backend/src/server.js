@@ -1,8 +1,8 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
-import dotenv from 'dotenv';
 
 import patientRoutes from './routes/patientRoutes.js';
 import assignmentRoutes from './routes/assignmentRoutes.js';
@@ -10,10 +10,11 @@ import videoRoutes from './routes/videoRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import doctorRoutes from './routes/doctorRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import painRoutes from './routes/painRoutes.js';
+import { UPLOADS_DIR } from './controllers/adminController.js';
 import prisma from './prisma.js';
 import { scheduleDoctorAutoReply } from './controllers/messageController.js';
-
-dotenv.config();
 
 const app = express();
 const server = http.createServer(app);
@@ -29,6 +30,7 @@ const io = new SocketIOServer(server, {
 // Middleware
 app.use(cors());
 app.use(express.json());
+app.use('/uploads', express.static(UPLOADS_DIR));
 
 // Pass Socket.IO instance to Express app
 app.set('io', io);
@@ -169,12 +171,15 @@ app.get('/api/health', (req, res) => {
 });
 
 // Mount Routes
+app.use('/api/admin', adminRoutes);
 app.use('/api/patients', patientRoutes);
 app.use('/api/assignments', assignmentRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/doctor', doctorRoutes);
+app.use('/api/doctors', doctorRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/pain-logs', painRoutes);
 
 // Global 404 handler for API routes
 app.use('/api', (req, res) => {

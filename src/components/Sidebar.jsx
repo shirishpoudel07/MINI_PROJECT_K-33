@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Search, Activity, ChevronRight, ChevronLeft, Users, X, FileCheck, Stethoscope, Lock, LogOut } from 'lucide-react';
+import { Search, Activity, ChevronRight, ChevronLeft, Users, X, FileCheck, Stethoscope, Lock, LogOut, AlertTriangle } from 'lucide-react';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
+import { evaluatePainRedFlags } from '../utils/painAnalytics';
 
 function HighlightText({ text, query }) {
   if (!query || !query.trim()) return <>{text}</>;
@@ -123,7 +124,7 @@ export default function Sidebar({
           })}
         </div>
 
-        {/* Bottom online indicator & Collapsed Sign Out */}
+        {/* Collapsed Sign Out */}
         <div className="pt-2 border-t border-slate-100 w-full flex flex-col items-center gap-2">
           {onLogout && (
             <button
@@ -136,7 +137,6 @@ export default function Sidebar({
               <LogOut size={15} />
             </button>
           )}
-          <div className="w-2 h-2 rounded-full bg-sky-500" title="Online Clinical Sync"></div>
         </div>
       </div>
     );
@@ -309,6 +309,7 @@ export default function Sidebar({
               const isAssigned = isPatientAssignedToDoctor(patient, currentDoctor);
               const isNameOnly = filterScope === 'all' && !isAssigned;
               const hasReport = !isNameOnly && !!patient.medicalReport;
+              const painAlert = !isNameOnly ? evaluatePainRedFlags(patient.painLogs || []) : { isRedFlag: false };
 
               return (
                 <li key={patient.id}>
@@ -331,10 +332,16 @@ export default function Sidebar({
                         {patient.name?.split(' ').map(n => n[0]).join('') || 'PT'}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <p className={`text-xs font-bold truncate ${isSelected ? 'text-sky-900' : 'text-slate-900'}`}>
                             <HighlightText text={patient.name} query={searchQuery} />
                           </p>
+                          {painAlert.isRedFlag && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 border border-rose-300 shrink-0">
+                              <AlertTriangle size={9} />
+                              High Pain Alert
+                            </span>
+                          )}
                           {isNameOnly && (
                             <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 border border-slate-200 flex items-center gap-0.5 shrink-0">
                               <Lock size={9} />

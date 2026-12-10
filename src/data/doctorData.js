@@ -13,7 +13,6 @@ export const initialVerifiedDoctors = [
     npi: '1982736450',
     status: 'Active • Board Certified Specialist',
     avatar: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-    pin: '1234',
     specialties: [
       'ACL & Complex Ligament Reconstruction',
       'Rotator Cuff & Shoulder Arthroscopy Rehab',
@@ -96,7 +95,6 @@ export const initialVerifiedDoctors = [
     npi: '1472839102',
     status: 'Active • Board Certified Orthopedic Surgeon',
     avatar: 'https://images.unsplash.com/photo-1594824813511-6677f547c87c?auto=format&fit=crop&w=800&q=80',
-    pin: '1234',
     specialties: [
       'Total Knee & Hip Replacement (Robotic-Assisted)',
       'Complex ACL & Multi-Ligament Knee Reconstruction',
@@ -187,7 +185,6 @@ export const initialVerifiedDoctors = [
     npi: '1839201948',
     status: 'Active • Board Certified Specialist',
     avatar: 'https://images.unsplash.com/photo-1537368910025-700350fe46c7?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-    pin: '1234',
     specialties: [
       'Lumbar Stabilization & Disc Herniation Rehab',
       'Cervical Radiculopathy & Posture Correction',

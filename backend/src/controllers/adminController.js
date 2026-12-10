@@ -1,0 +1,897 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import prisma from '../prisma.js';
+import { hashPassword } from '../utils/password.js';
+import {
+  INITIAL_HOSPITAL_DOCTORS,
+  ensureInitialDoctorsSeeded,
+  sanitizeDoctor,
+  matchDoctorForPatient,
+} from './doctorController.js';
+import {
+  PROTECTED_DEFAULT_EXERCISE_IDS,
+  VERIFIED_TRACKER_PROFILES,
+  VERIFIED_TRACKER_PROFILE_SET,
+  canonicalizeTrackerProfile,
+  ensureInitialVideoLibrarySeeded,
+  formatLibraryVideo,
+  isGymOrLegacyMedia,
+  markSeededVideoDeleted,
+  parseVideoMetaDescription,
+  serializeVideoMetaDescription,
+  sortLibraryTwoTier,
+  VERIFIED_VIDEO_CATALOG,
+} from './videoController.js';
+import {
+  buildFallbackPatients,
+  formatPatientRecord,
+  computeBackendAnalytics,
+  formatLogRecord,
+  ensureInitialPatientsSeeded,
+  markSeededPatientDeleted,
+} from './patientController.js';
+import { isDbConnectionError } from '../utils/dbFallback.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
+
+function getAdminPasscode() {
+  return String(process.env.HOSPITAL_ADMIN_PASSCODE || '').trim();
+}
+
+export function requireAdminPasscode(req, res, next) {
+  const expected = getAdminPasscode();
+  if (!expected) {
+    return res.status(503).json({ error: 'Hospital Admin authentication is not configured on the server.' });
+  }
+  const provided = String(req.headers['x-admin-passcode'] || '').trim();
+  if (!provided || provided !== expected) {
+    return res.status(401).json({ error: 'Unauthorized: Valid Hospital Admin passcode is required.' });
+  }
+  next();
+}
+
+export const verifyPasscode = async (req, res) => {
+  const expected = getAdminPasscode();
+  if (!expected) {
+    return res.status(503).json({ error: 'Hospital Admin authentication is not configured on the server.' });
+  }
+  const provided = String(req.body?.passcode || '').trim();
+  if (!provided || provided !== expected) {
+    return res.status(401).json({ error: 'Invalid Hospital Admin passcode.' });
+  }
+  return res.json({ unlocked: true });
+};
+
+function countPatientsForDoctor(patients, doc, allDoctors = []) {
+  const docId = (doc.id || '').toLowerCase();
+  return patients.filter((p) => {
+    const matched = matchDoctorForPatient(p, allDoctors.length > 0 ? allDoctors : [doc]);
+    return matched ? (matched.id || '').toLowerCase() === docId : false;
+  }).length;
+}
+
+export const getAdminOverview = async (_req, res) => {
+  try {
+    await ensureInitialDoctorsSeeded();
+    await ensureInitialVideoLibrarySeeded();
+    await ensureInitialPatientsSeeded();
+
+    const [doctors, patients, videos] = await Promise.all([
+      prisma.doctor.findMany({ orderBy: { createdAt: 'asc' } }),
+      prisma.patient.findMany({
+        include: {
+          activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+          messages: { orderBy: { createdAt: 'asc' } },
+          exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+          painLogs: { orderBy: { createdAt: 'desc' } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.exerciseVideo.findMany({
+        where: { trackerProfile: { in: VERIFIED_TRACKER_PROFILES } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+
+    const formattedDoctors = doctors.map((doc) => ({
+      ...sanitizeDoctor(doc),
+      assignedPatientCount: countPatientsForDoctor(patients, doc, doctors),
+    }));
+
+    const formattedPatients = patients.map((p) => {
+      const base = formatPatientRecord(p);
+      const matchedDoc = matchDoctorForPatient(base, doctors);
+      const logs = (p.exerciseLogs || []).map(formatLogRecord);
+      const analytics = computeBackendAnalytics(logs);
+      return {
+        ...base,
+        assignedDoctorId: base.assignedDoctorId || matchedDoc?.id || null,
+        assignedDoctor: base.assignedDoctor || matchedDoc?.name || null,
+        sessionsCompleted: logs.length,
+        analytics,
+      };
+    });
+
+    const formattedVideos = sortLibraryTwoTier(videos.map(formatLibraryVideo));
+
+    const activeDoctorsCount = formattedDoctors.filter((d) => d.status !== 'suspended').length;
+    const unassignedPatientsCount = formattedPatients.filter(
+      (p) => !p.assignedDoctorId && !(p.assignedDoctor || '').trim()
+    ).length;
+    const activeLibraryVideosCount = formattedVideos.filter((v) => v.isActive !== false).length;
+
+    res.json({
+      kpis: {
+        totalDoctors: formattedDoctors.length,
+        activeDoctors: activeDoctorsCount,
+        totalPatients: formattedPatients.length,
+        unassignedPatients: unassignedPatientsCount,
+        activeLibraryVideos: activeLibraryVideosCount,
+      },
+      doctors: formattedDoctors,
+      patients: formattedPatients,
+      videos: formattedVideos,
+    });
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const fallbackPatients = buildFallbackPatients().map((p) => ({
+        ...p,
+        sessionsCompleted: 0,
+      }));
+      const fallbackDoctors = INITIAL_HOSPITAL_DOCTORS.map((doc) => ({
+        ...sanitizeDoctor(doc),
+        assignedPatientCount: countPatientsForDoctor(fallbackPatients, doc, INITIAL_HOSPITAL_DOCTORS),
+      }));
+      const fallbackVideos = sortLibraryTwoTier(
+        VERIFIED_VIDEO_CATALOG.map((v) => formatLibraryVideo({ ...v, isActive: true }))
+      );
+      return res.json({
+        kpis: {
+          totalDoctors: fallbackDoctors.length,
+          activeDoctors: fallbackDoctors.filter((d) => d.status !== 'suspended').length,
+          totalPatients: fallbackPatients.length,
+          unassignedPatients: 0,
+          activeLibraryVideos: fallbackVideos.length,
+        },
+        doctors: fallbackDoctors,
+        patients: fallbackPatients,
+        videos: fallbackVideos,
+      });
+    }
+    console.error('Error fetching admin overview:', error);
+    res.status(500).json({ error: 'Failed to load Hospital Admin data.' });
+  }
+};
+
+// ============================================================================
+// TAB 1: DOCTORS (Create, Edit Details, Suspend / Activate)
+// ============================================================================
+
+export const createAdminDoctor = async (req, res) => {
+  try {
+    await ensureInitialDoctorsSeeded();
+    const {
+      name,
+      email,
+      password,
+      specialization,
+      license,
+      pin = '',
+      clinic = 'VirtuHeal Clinical Center',
+    } = req.body;
+
+    if (!name?.trim() || !email?.trim() || !password?.trim() || !specialization?.trim() || !license?.trim()) {
+      return res.status(400).json({
+        error: 'Full Name, Email, Temporary Password, Specialization, and Medical License ID are required.',
+      });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const existing = await prisma.doctor.findUnique({ where: { email: cleanEmail } });
+    if (existing) {
+      return res.status(409).json({ error: `A clinician with email "${cleanEmail}" already exists.` });
+    }
+
+    const cleanName = String(name).trim();
+    const rawShort = cleanName.split(',')[0].trim();
+    const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
+
+    const doctor = await prisma.doctor.create({
+      data: {
+        id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: cleanName,
+        shortName,
+        email: cleanEmail,
+        passwordHash: hashPassword(password),
+        pin: pin ? String(pin).trim() : '',
+        role: 'doctor',
+        specialization: String(specialization).trim(),
+        license: String(license).trim(),
+        title: String(specialization).trim(),
+        clinic: String(clinic || 'VirtuHeal Clinical Center').trim(),
+        status: 'active',
+      },
+    });
+
+    const safe = { ...sanitizeDoctor(doctor), assignedPatientCount: 0 };
+    const io = req.app.get('io');
+    if (io) io.emit('doctor_updated', safe);
+
+    res.status(201).json(safe);
+  } catch (error) {
+    console.error('Error creating doctor:', error);
+    res.status(500).json({ error: 'Failed to onboard clinician.' });
+  }
+};
+
+export const updateAdminDoctor = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, specialization, license, status, password, pin, clinic } = req.body;
+
+    const existing = await prisma.doctor.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Doctor not found.' });
+    }
+
+    const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : existing.email;
+    if (cleanEmail !== existing.email) {
+      const collision = await prisma.doctor.findUnique({ where: { email: cleanEmail } });
+      if (collision) {
+        return res.status(409).json({ error: `Email "${cleanEmail}" is already assigned to another doctor.` });
+      }
+    }
+
+    const nextName = name !== undefined ? String(name).trim() : existing.name;
+    const rawShort = nextName.split(',')[0].trim();
+    const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
+    const nextStatus = status !== undefined ? (status === 'suspended' ? 'suspended' : 'active') : existing.status;
+
+    const updated = await prisma.doctor.update({
+      where: { id },
+      data: {
+        name: nextName,
+        shortName,
+        email: cleanEmail,
+        ...(specialization !== undefined && {
+          specialization: String(specialization).trim(),
+          title: String(specialization).trim(),
+        }),
+        ...(license !== undefined && { license: String(license).trim() }),
+        ...(clinic !== undefined && { clinic: String(clinic).trim() }),
+        ...(pin !== undefined && String(pin).trim()
+          ? { passwordHash: hashPassword(String(pin).trim()), pin: '' }
+          : {}),
+        ...(password && String(password).trim() ? { passwordHash: hashPassword(password), pin: '' } : {}),
+        status: nextStatus,
+      },
+    });
+
+    // Update assignedDoctor name string on linked patients if doctor's name changed
+    if (nextName !== existing.name) {
+      await prisma.patient.updateMany({
+        where: { assignedDoctorId: id },
+        data: { assignedDoctor: nextName },
+      });
+    }
+
+    const [allDocs, patients] = await Promise.all([
+      prisma.doctor.findMany(),
+      prisma.patient.findMany(),
+    ]);
+    const safe = {
+      ...sanitizeDoctor(updated),
+      assignedPatientCount: countPatientsForDoctor(patients, updated, allDocs),
+    };
+
+    const io = req.app.get('io');
+    if (io) io.emit('doctor_updated', safe);
+
+    res.json(safe);
+  } catch (error) {
+    console.error('Error updating doctor:', error);
+    res.status(500).json({ error: 'Failed to update clinician.' });
+  }
+};
+
+// ============================================================================
+// TAB 2: PATIENTS & DIRECT EXERCISE ALLOTMENT
+// ============================================================================
+
+export const createAdminPatient = async (req, res) => {
+  try {
+    const {
+      name,
+      email,
+      password,
+      diagnosis,
+      condition,
+      assignedDoctorId = null,
+      pin = '',
+    } = req.body;
+
+    const diagNote = String(diagnosis || condition || '').trim();
+    if (!name?.trim() || !email?.trim() || !password?.trim() || !diagNote) {
+      return res.status(400).json({
+        error: 'Full Name, Email, Temporary Password, and Diagnosis note are required.',
+      });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const existing = await prisma.patient.findUnique({ where: { email: cleanEmail } });
+    if (existing) {
+      return res.status(409).json({ error: `A patient with email "${cleanEmail}" already exists.` });
+    }
+
+    let resolvedDoctorName = null;
+    let resolvedDoctorId = null;
+    if (assignedDoctorId && String(assignedDoctorId).trim()) {
+      const doc = await prisma.doctor.findUnique({ where: { id: String(assignedDoctorId).trim() } });
+      if (!doc) {
+        return res.status(404).json({ error: 'Selected doctor does not exist.' });
+      }
+      if (doc.status === 'suspended') {
+        return res.status(400).json({ error: 'Cannot assign a patient to a suspended clinician.' });
+      }
+      resolvedDoctorId = doc.id;
+      resolvedDoctorName = doc.name;
+    }
+
+    const patient = await prisma.patient.create({
+      data: {
+        id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: String(name).trim(),
+        email: cleanEmail,
+        passwordHash: hashPassword(password),
+        pin: pin ? String(pin).trim() : '',
+        condition: diagNote,
+        assignedDoctorId: resolvedDoctorId,
+        assignedDoctor: resolvedDoctorName,
+        status: 'active',
+        adherenceScore: 0,
+        consistencyStreak: 0,
+      },
+      include: {
+        activeVideos: true,
+        messages: true,
+        exerciseLogs: true,
+      },
+    });
+
+    const formatted = {
+      ...formatPatientRecord(patient),
+      sessionsCompleted: 0,
+      analytics: computeBackendAnalytics([]),
+    };
+
+    const io = req.app.get('io');
+    if (io) io.emit('patient_created', formatted);
+
+    res.status(201).json(formatted);
+  } catch (error) {
+    console.error('Error registering admin patient:', error);
+    res.status(500).json({ error: 'Failed to register patient.' });
+  }
+};
+
+export const updateAdminPatient = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, condition, assignedDoctorId, status } = req.body;
+
+    const existing = await prisma.patient.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+
+    const updateData = {};
+
+    if (name !== undefined) updateData.name = String(name).trim();
+    if (condition !== undefined) updateData.condition = String(condition).trim();
+    if (status !== undefined) {
+      updateData.status = status === 'deactivated' ? 'deactivated' : 'active';
+    }
+
+    if (email !== undefined) {
+      const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+      if (cleanEmail && cleanEmail !== existing.email) {
+        const collision = await prisma.patient.findUnique({ where: { email: cleanEmail } });
+        if (collision) {
+          return res.status(409).json({ error: `Email "${cleanEmail}" is already registered.` });
+        }
+      }
+      updateData.email = cleanEmail;
+    }
+
+    if (assignedDoctorId !== undefined) {
+      if (!assignedDoctorId || String(assignedDoctorId).trim() === '') {
+        updateData.assignedDoctorId = null;
+        updateData.assignedDoctor = null;
+      } else {
+        const doc = await prisma.doctor.findUnique({ where: { id: String(assignedDoctorId).trim() } });
+        if (!doc) {
+          return res.status(404).json({ error: 'Target clinician not found.' });
+        }
+        if (doc.status === 'suspended') {
+          return res.status(400).json({ error: 'Cannot assign patient to a suspended clinician.' });
+        }
+        updateData.assignedDoctorId = doc.id;
+        updateData.assignedDoctor = doc.name;
+      }
+    }
+
+    // Update patient without touching historical ExerciseLogs
+    const updated = await prisma.patient.update({
+      where: { id },
+      data: updateData,
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    const formatted = {
+      ...formatPatientRecord(updated),
+      sessionsCompleted: updated.exerciseLogs?.length || 0,
+      analytics: computeBackendAnalytics((updated.exerciseLogs || []).map(formatLogRecord)),
+    };
+
+    const io = req.app.get('io');
+    if (io) io.emit('patient_updated', formatted);
+
+    res.json(formatted);
+  } catch (error) {
+    console.error('Error updating admin patient:', error);
+    res.status(500).json({ error: 'Failed to update patient.' });
+  }
+};
+
+export const allotPatientExercises = async (req, res) => {
+  try {
+    await ensureInitialVideoLibrarySeeded();
+
+    const { id: patientId } = req.params;
+    const { exercises = [] } = req.body;
+
+    const patient = await prisma.patient.findUnique({
+      where: { id: patientId },
+      include: { activeVideos: true },
+    });
+    if (!patient) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+
+    // Strict deduplication by canonical videoId / trackerProfile
+    const seenVideoIds = new Set();
+    const dedupedInputs = [];
+    for (const item of Array.isArray(exercises) ? exercises : []) {
+      const rawVidId = String(item?.videoId || '').trim();
+      const fallbackRef = String(
+        item?.exerciseId || item?.trackingMode || item?.exerciseKey || item?.configId || item?.trackerProfile || item?.trackingPreset || item?.id || ''
+      ).trim();
+      const rawCandidate =
+        rawVidId && !rawVidId.startsWith('assign-') && !rawVidId.startsWith('ex-cv-')
+          ? rawVidId
+          : fallbackRef;
+      const vidId = rawCandidate.startsWith('vid_')
+        ? rawCandidate
+        : (canonicalizeTrackerProfile(rawCandidate) || rawCandidate);
+      if (!vidId || seenVideoIds.has(vidId)) continue;
+      seenVideoIds.add(vidId);
+      dedupedInputs.push({
+        videoId: vidId,
+        sets: Math.max(1, Number(item.sets) || 3),
+        reps: Math.max(1, Number(item.reps) || 10),
+        notes: item.notes !== undefined ? String(item.notes).trim() : '',
+      });
+    }
+
+    const libraryVideos = await prisma.exerciseVideo.findMany({
+      where: { id: { in: Array.from(seenVideoIds) } },
+    });
+    const videoById = new Map(libraryVideos.map((v) => [v.id, v]));
+
+    for (const item of dedupedInputs) {
+      const lib = videoById.get(item.videoId);
+      const resolvedProfile = lib ? canonicalizeTrackerProfile(lib.trackerProfile) : null;
+      if (!lib || !resolvedProfile || !VERIFIED_TRACKER_PROFILE_SET.has(resolvedProfile)) {
+        return res.status(400).json({
+          error: `Exercise "${item.videoId}" must belong to the verified Video Library with a supported AI tracker profile.`,
+        });
+      }
+    }
+
+    const existingByVideoId = new Map();
+    for (const existing of patient.activeVideos || []) {
+      if (existing.videoId) existingByVideoId.set(existing.videoId, existing);
+    }
+
+    const keepAssignmentIds = new Set();
+    const todayDate = new Date().toISOString().split('T')[0];
+    const baseTime = Date.now();
+
+    // Upsert kept / newly added exercises with descending createdAt timestamps to preserve exact order
+    for (let idx = 0; idx < dedupedInputs.length; idx += 1) {
+      const item = dedupedInputs[idx];
+      const lib = videoById.get(item.videoId);
+      const existing = existingByVideoId.get(item.videoId);
+      const orderedCreatedAt = new Date(baseTime - idx * 1000);
+
+      if (existing) {
+        keepAssignmentIds.add(existing.id);
+        await prisma.assignment.update({
+          where: { id: existing.id },
+          data: {
+            title: lib.title,
+            duration: lib.duration,
+            thumbnail: lib.thumbnail,
+            videoUrl: lib.videoUrl,
+            sets: item.sets,
+            reps: item.reps,
+            notes: item.notes || lib.instructions || null,
+            status: 'active',
+            createdAt: orderedCreatedAt,
+          },
+        });
+      } else {
+        const newId = `assign-${baseTime}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+        keepAssignmentIds.add(newId);
+        await prisma.assignment.create({
+          data: {
+            id: newId,
+            patientId,
+            videoId: lib.id,
+            title: lib.title,
+            duration: lib.duration,
+            thumbnail: lib.thumbnail,
+            videoUrl: lib.videoUrl,
+            sets: item.sets,
+            reps: item.reps,
+            notes: item.notes || lib.instructions || null,
+            dateAssigned: todayDate,
+            status: 'active',
+            createdAt: orderedCreatedAt,
+          },
+        });
+      }
+    }
+
+    // Remove deselected exercises without deleting completed ExerciseLogs (SetNull relation)
+    const toRemove = (patient.activeVideos || []).filter((a) => !keepAssignmentIds.has(a.id));
+    if (toRemove.length > 0) {
+      await prisma.assignment.deleteMany({
+        where: { id: { in: toRemove.map((a) => a.id) } },
+      });
+    }
+
+    const refreshed = await prisma.patient.findUnique({
+      where: { id: patientId },
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    const formatted = {
+      ...formatPatientRecord(refreshed),
+      sessionsCompleted: refreshed.exerciseLogs?.length || 0,
+      analytics: computeBackendAnalytics((refreshed.exerciseLogs || []).map(formatLogRecord)),
+    };
+
+    const io = req.app.get('io');
+    if (io) io.emit('patient_updated', formatted);
+
+    res.json(formatted);
+  } catch (error) {
+    console.error('Error allotting patient exercises:', error);
+    res.status(500).json({ error: 'Failed to update patient exercise allotment.' });
+  }
+};
+
+export const deleteAdminPatient = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.patient.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+    await prisma.patient.delete({ where: { id } });
+    markSeededPatientDeleted(id);
+
+    const io = req.app.get('io');
+    if (io) io.emit('patient_deleted', { id });
+
+    res.json({ message: 'Patient permanently deleted.', id });
+  } catch (error) {
+    console.error('Error deleting patient:', error);
+    res.status(500).json({ error: 'Failed to delete patient.' });
+  }
+};
+
+// ============================================================================
+// TAB 3: HOSPITAL VIDEO LIBRARY (Controls Doctor Portal Defaults)
+// ============================================================================
+
+export const uploadVideoFile = async (req, res) => {
+  try {
+    if (!req.body || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ error: 'Empty video file payload.' });
+    }
+
+    const rawName = String(req.headers['x-file-name'] || 'exercise.mp4');
+    const ext = path.extname(rawName).toLowerCase();
+    const safeExt = ['.mp4', '.webm', '.mov', '.m4v'].includes(ext) ? ext : '.mp4';
+    const baseName = path
+      .basename(rawName, ext)
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'rehab-video';
+
+    await fs.mkdir(UPLOADS_DIR, { recursive: true });
+    const fileName = `${baseName}-${Date.now()}${safeExt}`;
+    const fullPath = path.join(UPLOADS_DIR, fileName);
+    await fs.writeFile(fullPath, req.body);
+
+    res.status(201).json({
+      videoUrl: `/uploads/${fileName}`,
+      sourceType: 'mp4',
+      fileName,
+    });
+  } catch (error) {
+    console.error('Error uploading MP4 file:', error);
+    res.status(500).json({ error: 'Failed to save uploaded video file.' });
+  }
+};
+
+export const createLibraryVideo = async (req, res) => {
+  try {
+    await ensureInitialVideoLibrarySeeded();
+
+    const {
+      title,
+      videoUrl,
+      thumbnail,
+      duration = '2:00',
+      sourceType = 'embed',
+      detectorKey,
+      trackerProfile,
+      trackingMode,
+      exerciseKey,
+      defaultSets = 3,
+      defaultReps = 10,
+      instructions = '',
+      category = 'Upper-Body Rehabilitation',
+      allocatedDoctorIds = [],
+      isActive = true,
+    } = req.body;
+
+    if (!title?.trim() || !videoUrl?.trim()) {
+      return res.status(400).json({ error: 'Exercise Title and Video Source (MP4 or embed URL) are required.' });
+    }
+
+    const resolvedTrackerProfile = canonicalizeTrackerProfile(detectorKey || trackerProfile || trackingMode || exerciseKey);
+    if (!resolvedTrackerProfile || !VERIFIED_TRACKER_PROFILE_SET.has(resolvedTrackerProfile)) {
+      return res.status(400).json({
+        error: `Linked MediaPipe AI Tracker Profile must be one of: ${VERIFIED_TRACKER_PROFILES.join(', ')}.`,
+      });
+    }
+
+    if (isGymOrLegacyMedia({ title, videoUrl })) {
+      return res.status(400).json({
+        error: 'Gym/bodybuilding fitness videos are prohibited. Only clinical upper-body PT demonstration media may be added.',
+      });
+    }
+
+    // Always derive real YouTube hqdefault thumbnail for YouTube clips
+    const ytMatch = String(videoUrl).match(/(?:embed\/|shorts\/|[?&]v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+    const resolvedThumb = ytMatch?.[1]
+      ? `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`
+      : String(thumbnail || '').trim() || VERIFIED_VIDEO_CATALOG[0].thumbnail;
+
+    const created = await prisma.exerciseVideo.create({
+      data: {
+        id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        title: String(title).trim(),
+        videoUrl: String(videoUrl).trim(),
+        thumbnail: resolvedThumb,
+        duration: String(duration || '2:00').trim(),
+        sourceType: sourceType === 'mp4' || String(videoUrl).startsWith('/uploads/') ? 'mp4' : 'embed',
+        trackerProfile: resolvedTrackerProfile,
+        defaultSets: Math.max(1, Number(defaultSets) || 3),
+        defaultReps: Math.max(1, Number(defaultReps) || 10),
+        instructions: String(instructions || '').trim(),
+        category: String(category || 'Upper-Body Rehabilitation').trim(),
+        description: serializeVideoMetaDescription(resolvedTrackerProfile, allocatedDoctorIds),
+        isActive: Boolean(isActive),
+      },
+    });
+
+    const formatted = formatLibraryVideo(created);
+    const io = req.app.get('io');
+    if (io) io.emit('video_library_updated', { action: 'created', video: formatted });
+
+    res.status(201).json(formatted);
+  } catch (error) {
+    console.error('Error creating library video:', error);
+    res.status(500).json({ error: 'Failed to create video in Hospital Video Library.' });
+  }
+};
+
+export const updateLibraryVideo = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      title,
+      videoUrl,
+      thumbnail,
+      duration,
+      sourceType,
+      detectorKey,
+      trackerProfile,
+      trackingMode,
+      exerciseKey,
+      defaultSets,
+      defaultReps,
+      instructions,
+      category,
+      allocatedDoctorIds,
+      isActive,
+    } = req.body;
+
+    const existing = await prisma.exerciseVideo.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Library video not found.' });
+    }
+
+    if (PROTECTED_DEFAULT_EXERCISE_IDS.has(id) && isActive === false) {
+      return res.status(403).json({
+        error: 'Core default clinical exercises are permanently protected and cannot be deactivated.',
+      });
+    }
+
+    const requestedTracker =
+      detectorKey !== undefined
+        ? detectorKey
+        : trackerProfile !== undefined
+          ? trackerProfile
+          : trackingMode !== undefined
+            ? trackingMode
+            : exerciseKey;
+    const resolvedTrackerProfile = requestedTracker !== undefined ? canonicalizeTrackerProfile(requestedTracker) : undefined;
+    if (requestedTracker !== undefined && (!resolvedTrackerProfile || !VERIFIED_TRACKER_PROFILE_SET.has(resolvedTrackerProfile))) {
+      return res.status(400).json({
+        error: `Linked MediaPipe AI Tracker Profile must be one of: ${VERIFIED_TRACKER_PROFILES.join(', ')}.`,
+      });
+    }
+
+    if (isGymOrLegacyMedia({ title, videoUrl })) {
+      return res.status(400).json({
+        error: 'Gym/bodybuilding fitness videos are prohibited. Only clinical upper-body PT demonstration media may be saved.',
+      });
+    }
+
+    const nextVideoUrl = videoUrl !== undefined ? String(videoUrl).trim() : existing.videoUrl;
+    const ytUpdateMatch = String(nextVideoUrl || '').match(/(?:embed\/|shorts\/|[?&]v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+    const forcedYtThumb = ytUpdateMatch?.[1]
+      ? `https://img.youtube.com/vi/${ytUpdateMatch[1]}/hqdefault.jpg`
+      : undefined;
+
+    const existingMeta = parseVideoMetaDescription(existing.description);
+    const nextTracker = resolvedTrackerProfile !== undefined ? resolvedTrackerProfile : existing.trackerProfile;
+    const nextAllocatedDoctorIds = PROTECTED_DEFAULT_EXERCISE_IDS.has(id)
+      ? []
+      : allocatedDoctorIds !== undefined
+        ? (Array.isArray(allocatedDoctorIds) ? [...new Set(allocatedDoctorIds.map((d) => String(d).trim()).filter(Boolean))] : [])
+        : existingMeta.allocatedDoctorIds;
+
+    const updated = await prisma.exerciseVideo.update({
+      where: { id },
+      data: {
+        ...(title !== undefined && { title: String(title).trim() }),
+        ...(videoUrl !== undefined && { videoUrl: nextVideoUrl }),
+        ...(forcedYtThumb !== undefined
+          ? { thumbnail: forcedYtThumb }
+          : thumbnail !== undefined && { thumbnail: String(thumbnail).trim() }),
+        ...(duration !== undefined && { duration: String(duration).trim() }),
+        ...(sourceType !== undefined && { sourceType }),
+        ...(resolvedTrackerProfile !== undefined && { trackerProfile: resolvedTrackerProfile }),
+        ...((resolvedTrackerProfile !== undefined || allocatedDoctorIds !== undefined) && {
+          description: serializeVideoMetaDescription(nextTracker, nextAllocatedDoctorIds),
+        }),
+        ...(defaultSets !== undefined && { defaultSets: Math.max(1, Number(defaultSets) || 3) }),
+        ...(defaultReps !== undefined && { defaultReps: Math.max(1, Number(defaultReps) || 10) }),
+        ...(instructions !== undefined && { instructions: String(instructions).trim() }),
+        ...(category !== undefined && { category: String(category).trim() }),
+        ...(isActive !== undefined && !PROTECTED_DEFAULT_EXERCISE_IDS.has(id) && { isActive: Boolean(isActive) }),
+      },
+    });
+
+    const formatted = formatLibraryVideo(updated);
+    const io = req.app.get('io');
+    if (io) io.emit('video_library_updated', { action: 'updated', video: formatted });
+
+    res.json(formatted);
+  } catch (error) {
+    console.error('Error updating library video:', error);
+    res.status(500).json({ error: 'Failed to update library video.' });
+  }
+};
+
+export const reorderLibraryVideos = async (req, res) => {
+  try {
+    const orderedIds = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ error: 'orderedIds array is required to reorder library videos.' });
+    }
+
+    const existingVideos = await prisma.exerciseVideo.findMany({
+      where: { trackerProfile: { in: VERIFIED_TRACKER_PROFILES } },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const existingIdSet = new Set(existingVideos.map((v) => v.id));
+    const finalOrder = [
+      ...orderedIds.filter((id) => existingIdSet.has(id)),
+      ...existingVideos.map((v) => v.id).filter((id) => !orderedIds.includes(id)),
+    ];
+
+    const baseTime = Date.now();
+    await prisma.$transaction(
+      finalOrder.map((videoId, idx) =>
+        prisma.exerciseVideo.update({
+          where: { id: videoId },
+          data: { createdAt: new Date(baseTime + idx * 1000) },
+        })
+      )
+    );
+
+    const refreshed = await prisma.exerciseVideo.findMany({
+      where: { trackerProfile: { in: VERIFIED_TRACKER_PROFILES } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const formattedList = sortLibraryTwoTier(refreshed.map(formatLibraryVideo));
+
+    const io = req.app.get('io');
+    if (io) io.emit('video_library_updated', { action: 'reordered', videos: formattedList });
+
+    res.json(formattedList);
+  } catch (error) {
+    console.error('Error reordering library videos:', error);
+    res.status(500).json({ error: 'Failed to reorder clinical video library.' });
+  }
+};
+
+export const deleteLibraryVideo = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (PROTECTED_DEFAULT_EXERCISE_IDS.has(id)) {
+      return res.status(403).json({
+        error: 'Core default clinical exercises are permanently protected and cannot be removed.',
+      });
+    }
+    const existing = await prisma.exerciseVideo.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Library video not found.' });
+    }
+
+    markSeededVideoDeleted(id);
+    await prisma.exerciseVideo.delete({ where: { id } });
+    const io = req.app.get('io');
+    if (io) io.emit('video_library_updated', { action: 'deleted', id });
+
+    res.json({ message: 'Video removed from Hospital Video Library.', id });
+  } catch (error) {
+    console.error('Error deleting library video:', error);
+    res.status(500).json({ error: 'Failed to remove library video.' });
+  }
+};

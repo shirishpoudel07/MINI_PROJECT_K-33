@@ -11,7 +11,7 @@ export default function MedicalReportModal({ isOpen, onClose, patient }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 z-50 animate-fade-in font-sans">
+    <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 z-[70] animate-fade-in font-sans">
       <div className="bg-white/95 backdrop-blur-2xl rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-sky-900/15 flex flex-col max-h-[90vh] animate-slide-up overflow-hidden">
         
         {/* Modal Header */}

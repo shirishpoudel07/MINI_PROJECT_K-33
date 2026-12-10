@@ -17,13 +17,15 @@ import { createPatient } from '../api/client';
 
 const verifiedDoctors = [
   {
-    name: 'Dr. Alex Vance, DPT, PhD',
+    id: 'doc_1',
+    name: 'Dr. Alex Vance, PT, DPT, PhD',
     title: 'Chief of Physical Rehabilitation & Orthopedic Biomechanics',
     clinic: 'VirtuHeal Center for Advanced Human Performance',
     avatar: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
     specialty: 'Post-Surgical Knee & Shoulder Reconstruction'
   },
   {
+    id: 'doc_2',
     name: 'Dr. Sarah Lin, MD',
     title: 'Orthopedic Surgeon & Sports Medicine Director',
     clinic: 'Metropolitan Orthopedic Institute',
@@ -31,6 +33,7 @@ const verifiedDoctors = [
     specialty: 'Ligamentous Repair & Joint Preservation'
   },
   {
+    id: 'doc_3',
     name: 'Dr. David Miller, PT, OCS',
     title: 'Senior Clinical Physical Therapist & Spine Specialist',
     clinic: 'Spine & Joint Physical Therapy Group',
@@ -48,17 +51,70 @@ const sampleInjuryTemplates = [
   'Grade 2 Lateral Ankle Sprain'
 ];
 
+function buildRegistrationPayload({
+  fullName,
+  condition,
+  assignedDoctor,
+  assignedDoctorId,
+  uploadedFile,
+  reportNotes,
+  painLevel,
+}) {
+  const now = Date.now();
+  const patientId = `p${now}`;
+  const readableTime = new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const initialMessages = uploadedFile
+    ? [
+        {
+          id: `m_report_${now + 1}`,
+          sender: 'patient',
+          sender_id: patientId,
+          receiver_id: 'doctor',
+          text: `📄 Uploaded Medical Report: ${uploadedFile.name}\nClinical Notes: ${reportNotes.trim() || condition.trim()}\nInitial Pain Level: ${painLevel}/10`,
+          timestamp: readableTime,
+        },
+      ]
+    : [];
+
+  return {
+    id: patientId,
+    name: fullName.trim(),
+    condition: condition.trim(),
+    assignedDoctor,
+    assignedDoctorId,
+    status: 'active',
+    adherenceScore: 0,
+    consistencyStreak: 0,
+    exerciseLogs: [],
+    progressData: [],
+    recoveryTimeline: [],
+    medicalReport:
+      uploadedFile || reportNotes.trim()
+        ? {
+            fileName: uploadedFile?.name || 'Hospital_Intake_Summary.pdf',
+            fileSize: uploadedFile?.size || '1.0 MB',
+            notes: reportNotes.trim(),
+          }
+        : null,
+    messages: initialMessages,
+    activeVideos: [],
+  };
+}
+
 export default function PatientRegistrationModal({
   isOpen,
   onClose,
-  onRegisterSuccess
+  onRegisterSuccess,
+  verifiedDoctors: propDoctors = null,
 }) {
+  const doctorOptions = (Array.isArray(propDoctors) && propDoctors.length > 0 ? propDoctors : verifiedDoctors)
+    .filter((d) => d.status !== 'suspended');
   const [fullName, setFullName] = useState('');
   const [age, setAge] = useState('28');
   const [phone, setPhone] = useState('(555) 234-5678');
-  const [condition, setCondition] = useState('ACL Reconstruction');
+  const [condition, setCondition] = useState('Rotator Cuff Repair');
   const [painLevel, setPainLevel] = useState(4);
-  const [selectedDoctor, setSelectedDoctor] = useState(verifiedDoctors[0].name);
+  const [selectedDoctor, setSelectedDoctor] = useState(doctorOptions[0]?.name || verifiedDoctors[0].name);
   const [customDoctor, setCustomDoctor] = useState('');
   
   // Hospital Document / Medical Report Upload State
@@ -108,56 +164,21 @@ export default function PatientRegistrationModal({
     setErrorMessage('');
 
     const finalDoctor = customDoctor.trim() || selectedDoctor;
-    const patientId = `p${Date.now()}`;
-
-    // Initial messages: welcome clinical message from assigned doctor + patient medical report note
-    const welcomeDoctorMsg = {
-      id: `m_welcome_${Date.now()}`,
-      sender: 'doctor',
-      sender_id: 'doctor',
-      receiver_id: patientId,
-      text: `Hello ${fullName.trim()}, welcome to VirtuHeal Rehabilitation. I am ${finalDoctor}, your assigned physical therapy specialist. I have received and reviewed your hospital medical intake report regarding your ${condition.trim()}. Let's work together toward a full recovery! How is your current pain and mobility feeling today?`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
-    const patientReportMsg = {
-      id: `m_report_${Date.now() + 1}`,
-      sender: 'patient',
-      sender_id: patientId,
-      receiver_id: 'doctor',
-      text: `📄 Uploaded Medical Report: ${uploadedFile?.name || 'Hospital_Intake_Report.pdf'}\nClinical Notes: ${reportNotes.trim() || condition.trim()}\nInitial Pain Level: ${painLevel}/10`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
-    const payload = {
-      id: patientId,
-      name: fullName.trim(),
-      condition: condition.trim(),
-      assignedDoctor: finalDoctor,
-      adherenceScore: 100,
-      consistencyStreak: 1,
-      progressData: [
-        { day: 'Mon', date: 'Nov 5', score: 75, rom: 65, completedExercises: 0 },
-        { day: 'Tue', date: 'Nov 6', score: 80, rom: 70, completedExercises: 0 },
-        { day: 'Wed', date: 'Nov 7', score: 85, rom: 76, completedExercises: 0 },
-        { day: 'Thu', date: 'Nov 8', score: 90, rom: 82, completedExercises: 0 },
-        { day: 'Fri', date: 'Nov 9', score: 95, rom: 88, completedExercises: 0 },
-        { day: 'Sat', date: 'Nov 10', score: 100, rom: 92, completedExercises: 0 },
-        { day: 'Sun', date: 'Nov 11 (Today)', score: 100, rom: 96, completedExercises: 0 }
-      ],
-      recoveryTimeline: [
-        { phase: 'Phase 1: Initial Medical Intake & Clinical Evaluation', date: 'Nov 05', status: 'Completed', detail: 'Hospital report reviewed, baseline pain measured, safe range established.' },
-        { phase: 'Phase 2: Active Home Exercise Rehabilitation', date: 'Nov 08', status: 'In Progress', detail: 'Awaiting personalized rehabilitation exercise plan from attending clinician.' },
-        { phase: 'Phase 3: Functional Range of Motion & Load', date: 'Nov 18', status: 'Upcoming', detail: 'Progressive load strengthening and joint stability progression.' }
-      ],
-      medicalReport: {
-        fileName: uploadedFile?.name || 'Hospital_Discharge_Summary.pdf',
-        fileSize: uploadedFile?.size || '2.1 MB',
-        notes: reportNotes.trim()
-      },
-      messages: [welcomeDoctorMsg, patientReportMsg],
-      activeVideos: []
-    };
+    const matchedDoctorObj = doctorOptions.find(
+      (d) =>
+        d.name === finalDoctor ||
+        (d.name && finalDoctor && d.name.toLowerCase() === finalDoctor.toLowerCase()) ||
+        (d.shortName && finalDoctor && finalDoctor.toLowerCase().includes(d.shortName.toLowerCase()))
+    );
+    const payload = buildRegistrationPayload({
+      fullName,
+      condition,
+      assignedDoctor: matchedDoctorObj?.name || finalDoctor,
+      assignedDoctorId: matchedDoctorObj?.id || null,
+      uploadedFile,
+      reportNotes,
+      painLevel,
+    });
 
     try {
       // Persist to backend database API
@@ -185,7 +206,7 @@ export default function PatientRegistrationModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 z-50 animate-fade-in font-sans">
+    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 z-[70] animate-fade-in font-sans">
       <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-gray-100 flex flex-col max-h-[92vh] animate-slide-up overflow-hidden">
         
         {/* Modal Header */}
@@ -417,7 +438,7 @@ export default function PatientRegistrationModal({
             </div>
 
             <div className="space-y-2">
-              {verifiedDoctors.map((doc) => {
+              {doctorOptions.map((doc) => {
                 const isSelected = selectedDoctor === doc.name && !customDoctor;
                 return (
                   <div
@@ -433,18 +454,24 @@ export default function PatientRegistrationModal({
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <img
-                        src={doc.avatar}
-                        alt={doc.name}
-                        className="w-10 h-10 rounded-full object-cover border border-gray-200"
-                      />
+                      {doc.avatar ? (
+                        <img
+                          src={doc.avatar}
+                          alt={doc.name}
+                          className="w-10 h-10 rounded-full object-cover border border-gray-200"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-sky-600 text-white flex items-center justify-center font-bold text-xs">
+                          {doc.name?.split(' ').map(n => n[0]).slice(0, 2).join('')}
+                        </div>
+                      )}
                       <div>
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-black text-gray-900">{doc.name}</span>
                           <ShieldCheck size={13} className="text-blue-600" />
                         </div>
-                        <p className="text-[11px] text-gray-500 font-medium">{doc.title}</p>
-                        <span className="text-[10px] text-blue-700 font-semibold">{doc.specialty}</span>
+                        <p className="text-[11px] text-gray-500 font-medium">{doc.title || doc.specialization}</p>
+                        <span className="text-[10px] text-blue-700 font-semibold">{doc.specialty || doc.specialization}</span>
                       </div>
                     </div>
                     <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${

@@ -10,7 +10,6 @@ import {
   RotateCcw,
   Sparkles,
   Play,
-  Pause,
   ShieldCheck,
   Hand,
   Lock,
@@ -34,6 +33,9 @@ import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { useRehabPoseTracker } from '../hooks/useRehabPoseTracker';
 import { HUD_COLORS } from '../data/rehabExerciseConfig';
 import { resolveYouTubeEmbedUrl } from '../data/mockData';
+import { resolveClinicalMediaForExercise } from '../data/verifiedExercises';
+import { getStoredVideoLibrary } from '../utils/adminStore';
+import { toLocalDateKey } from '../utils/workoutAnalytics';
 
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -111,15 +113,8 @@ function playRepHarmonicChime(currentRep, totalReps) {
   }
 }
 
-function getExerciseDemoVideo(title = '') {
-  const t = title.toLowerCase();
-  if (t.includes('abduction') || t.includes('lateral')) return '/videos/wall-slides.mp4';
-  if (t.includes('flexion') || t.includes('curl') || t.includes('bicep') || (t.includes('elbow') && !t.includes('extension'))) return '/videos/shoulder-rotation.mp4';
-  if (t.includes('reach') || t.includes('press') || t.includes('overhead')) return '/videos/wall-slides.mp4';
-  if (t.includes('wall') || t.includes('crawl')) return '/videos/wall-slides.mp4';
-  if (t.includes('quad') || t.includes('isometric')) return '/videos/quad-sets.mp4';
-  if (t.includes('straight') || t.includes('slr') || (t.includes('leg') && t.includes('raise'))) return '/videos/straight-leg.mp4';
-  return '/videos/shoulder-rotation.mp4';
+function getExerciseDemoVideo(exerciseOrTitle = '') {
+  return resolveClinicalMediaForExercise(exerciseOrTitle, getStoredVideoLibrary()).videoUrl;
 }
 
 function getViewBadgeLabel(view = 'front') {
@@ -139,7 +134,7 @@ function getViewBadgeLabel(view = 'front') {
 
 function getTargetAngleForConfig(config) {
   const t = config?.thresholds || {};
-  return t.peakAbove ?? t.peakBelow ?? t.minKneeAngle ?? (config?.id === 'standing-scapular-retractions' ? 100 : 90);
+  return t.peakAbove ?? t.peakBelow ?? 90;
 }
 
 /**
@@ -302,14 +297,17 @@ export default function AiMotionCoachModal({
 }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
-  const demoVideoRef = useRef(null);
   const streamRef = useRef(null);
   const lastSpokenTimeRef = useRef(0);
   const naturalVoiceRef = useRef(null);
   const currentRepExtremeRomRef = useRef(null);
   const repFlashTimerRef = useRef(null);
 
+  const detectorIdRaw = String(
+    exercise?.detectorKey || exercise?.trackerProfile || exercise?.trackingMode || exercise?.exerciseKey || ''
+  ).toLowerCase();
   const isHandExercise = Boolean(
+    detectorIdRaw === 'hand_finger_grip' ||
     exercise?.title?.toLowerCase().includes('hand') ||
     exercise?.title?.toLowerCase().includes('finger') ||
     exercise?.title?.toLowerCase().includes('grip') ||
@@ -325,10 +323,9 @@ export default function AiMotionCoachModal({
 
   // Split-Screen & PiP Reference State
   const [visionMode, setVisionMode] = useState(isHandExercise ? 'hands' : 'pose');
+  const [preferredArm, setPreferredArm] = useState('auto'); // 'auto' | 'left' | 'right'
   const [viewLayout, setViewLayout] = useState('split'); // 'split' (side-by-side) | 'focus' (PiP) | 'webcam'
   const [isReferenceCollapsed, setIsReferenceCollapsed] = useState(false);
-  const [isDemoPlaying, setIsDemoPlaying] = useState(true);
-  const [isDemoMuted, setIsDemoMuted] = useState(true);
 
   const [cameraError, setCameraError] = useState('');
   const [retryCameraCount, setRetryCameraCount] = useState(0);
@@ -482,6 +479,7 @@ export default function AiMotionCoachModal({
     videoRef,
     canvasRef,
     exercise,
+    preferredSide: preferredArm,
     enabled: isOpen && visionMode === 'pose' && sessionStage === 'active',
     onRepCompleted: handleRepCompleted,
     onRepRejected: handleRepRejected,
@@ -491,6 +489,13 @@ export default function AiMotionCoachModal({
   useEffect(() => {
     configRef.current = config;
   }, [config]);
+
+  const handleRepCompletedRef = useRef(handleRepCompleted);
+  useEffect(() => {
+    handleRepCompletedRef.current = handleRepCompleted;
+  }, [handleRepCompleted]);
+
+  const handRepStateRef = useRef({ stage: 'OPEN', closedFrames: 0, openFrames: 0, repCount: 0, lastRepMs: 0 });
 
   // Capture per-rep extreme angle in UI layer without altering core MediaPipe logic
   useEffect(() => {
@@ -514,6 +519,7 @@ export default function AiMotionCoachModal({
     if (repFlashTimerRef.current) clearTimeout(repFlashTimerRef.current);
     setRepRomHistory([]);
     currentRepExtremeRomRef.current = null;
+    handRepStateRef.current = { stage: 'OPEN', closedFrames: 0, openFrames: 0, repCount: 0, lastRepMs: 0 };
     setIsAiJudgedCorrect(false);
     setAutoCompleteCountdown(null);
     resetPoseTracker();
@@ -545,7 +551,7 @@ export default function AiMotionCoachModal({
 
   const handleSaveAndExit = useCallback(() => {
     if (onCompleteExercise && exercise) {
-      const unit = config.id === 'standing-scapular-retractions' ? '%' : '°';
+      const unit = '°';
       const romValues = repRomHistory.map((r) => `R${r.rep}:${r.rom}${unit}`).join(', ');
       const peakRomDisplay =
         repRomHistory.length > 0
@@ -558,27 +564,49 @@ export default function AiMotionCoachModal({
       if (visionMode === 'hands') {
         onCompleteExercise({
           ...exercise,
+          detectorKey: config.detectorKey || config.id || 'hand_finger_grip',
+          exerciseId: config.id || exercise.configId || exercise.id,
+          assignmentId: exercise.id,
           aiVerified: true,
           aiJudgedCorrect: true,
-          completedReps: 1,
-          correctReps: 1,
+          completedReps: Math.max(1, completedReps),
+          repsCompleted: Math.max(1, completedReps),
+          peakRomAngle: handMetrics.gripSpanPercent || 100,
+          holdSeconds: 0,
+          formWarningsCount: 0,
+          targetReps,
+          sets: prescribedSets,
+          correctReps: Math.max(1, completedReps),
           complianceScore,
           prePainScore,
           postPainScore,
-          notes: `AI Hand Biomechanics: Shape: ${handMetrics.handShape}, Grip: ${handMetrics.gripLabel}, Precision: ${complianceScore}%. Pain: Pre ${prePainScore}/10 -> Post ${postPainScore}/10.${painNotice}`,
+          date: toLocalDateKey(new Date()),
+          completedAt: new Date().toISOString(),
+          notes: `Hand Biomechanics: ${completedReps} reps, Shape: ${handMetrics.handShape}, Grip: ${handMetrics.gripLabel}, Precision: ${complianceScore}%. Pain: Pre ${prePainScore}/10 -> Post ${postPainScore}/10.${painNotice}`,
         });
       } else {
         onCompleteExercise({
           ...exercise,
+          detectorKey: config.detectorKey || config.id || exercise.detectorKey,
+          exerciseId: config.id || exercise.configId || exercise.id,
+          assignmentId: exercise.id,
           aiVerified: true,
           aiJudgedCorrect: completedReps >= targetReps || isAiJudgedCorrect,
           completedReps,
+          repsCompleted: completedReps,
+          peakRomAngle: peakRomDisplay ?? telemetry.peakRom ?? 0,
+          holdSeconds: Number(telemetry.holdSeconds || 0),
+          formWarningsCount: Number(telemetry.formWarningsCount || 0),
+          targetReps,
+          sets: prescribedSets,
           correctReps: completedReps,
           complianceScore,
           prePainScore,
           postPainScore,
           repRomHistory,
-          notes: `AI PoseLandmarker (${config.title}): ${completedReps}/${targetReps} reps (${complianceScore}% form accuracy). Peak ROM: ${peakRomDisplay ?? '--'}${unit}${romValues ? ` [${romValues}]` : ''}. Pain: Pre ${prePainScore}/10 -> Post ${postPainScore}/10.${painNotice}`,
+          date: toLocalDateKey(new Date()),
+          completedAt: new Date().toISOString(),
+          notes: `PoseLandmarker (${config.title}): ${completedReps}/${targetReps} reps, Hold: ${Number(telemetry.holdSeconds || 0).toFixed(1)}s, Warnings: ${Number(telemetry.formWarningsCount || 0)}, Peak ROM: ${peakRomDisplay ?? '--'}${unit}${romValues ? ` [${romValues}]` : ''}. Pain: Pre ${prePainScore}/10 -> Post ${postPainScore}/10.${painNotice}`,
         });
       }
     }
@@ -586,6 +614,7 @@ export default function AiMotionCoachModal({
   }, [
     onCompleteExercise,
     exercise,
+    config.detectorKey,
     config.id,
     config.title,
     config.inverted,
@@ -597,8 +626,12 @@ export default function AiMotionCoachModal({
     complianceScore,
     handMetrics.handShape,
     handMetrics.gripLabel,
+    handMetrics.gripSpanPercent,
+    telemetry.holdSeconds,
+    telemetry.formWarningsCount,
     completedReps,
     targetReps,
+    prescribedSets,
     isAiJudgedCorrect,
     onClose,
   ]);
@@ -617,31 +650,6 @@ export default function AiMotionCoachModal({
     }, 1000);
     return () => clearTimeout(timer);
   }, [autoCompleteCountdown, sessionStage, openPostSessionSummary]);
-
-  // Auto-play demo video
-  useEffect(() => {
-    if (demoVideoRef.current && sessionStage === 'active') {
-      demoVideoRef.current.play().then(() => setIsDemoPlaying(true)).catch(() => {});
-    }
-  }, [isOpen, exercise?.title, sessionStage, isReferenceCollapsed, viewLayout]);
-
-  const toggleDemoPlay = () => {
-    if (!demoVideoRef.current) return;
-    if (demoVideoRef.current.paused) {
-      demoVideoRef.current.play();
-      setIsDemoPlaying(true);
-    } else {
-      demoVideoRef.current.pause();
-      setIsDemoPlaying(false);
-    }
-  };
-
-  const restartDemo = () => {
-    if (!demoVideoRef.current) return;
-    demoVideoRef.current.currentTime = 0;
-    demoVideoRef.current.play();
-    setIsDemoPlaying(true);
-  };
 
   // =========================================================================
   // WEBCAM STREAM MANAGEMENT (30-60 FPS)
@@ -913,6 +921,39 @@ export default function AiMotionCoachModal({
                 handShape = 'Closed Fist ✊';
               }
 
+              // Real Hand Grip Rep Counter: OPEN -> CLOSED/PINCH -> OPEN (+1 rep)
+              const hrs = handRepStateRef.current;
+              const isOpenPose = gripType === 'OPEN_PALM' || gripType === 'WIDE_GRIP';
+              const isClosedPose = gripType === 'CLOSED_FIST' || gripType === 'PINCH_GRIP';
+              if (hrs.stage === 'OPEN') {
+                hrs.openFrames = 0;
+                if (isClosedPose) {
+                  hrs.closedFrames += 1;
+                  if (hrs.closedFrames >= 2) {
+                    hrs.stage = 'CLOSED';
+                    hrs.closedFrames = 0;
+                  }
+                } else {
+                  hrs.closedFrames = 0;
+                }
+              } else {
+                hrs.closedFrames = 0;
+                if (isOpenPose) {
+                  hrs.openFrames += 1;
+                  if (hrs.openFrames >= 2 && now - hrs.lastRepMs >= 450) {
+                    hrs.stage = 'OPEN';
+                    hrs.openFrames = 0;
+                    hrs.repCount += 1;
+                    hrs.lastRepMs = now;
+                    handleRepCompletedRef.current?.(hrs.repCount, {
+                      angle: Math.min(100, Math.round((spanNorm / 1.35) * 100)),
+                    });
+                  }
+                } else {
+                  hrs.openFrames = 0;
+                }
+              }
+
               setHandMetrics({
                 fingerCount: extendedCount,
                 fingers: { thumb: isThumb, index: isIndex, middle: isMiddle, ring: isRing, pinky: isPinky },
@@ -964,10 +1005,11 @@ export default function AiMotionCoachModal({
 
   const isLoadingModel = visionMode === 'pose' ? isLoadingPose : isLoadingHands;
   const activeFps = visionMode === 'pose' ? poseFps : handsFps;
-  const metricUnit = config.id === 'standing-scapular-retractions' ? '%' : '°';
+  const metricUnit = '°';
   const targetAngleValue = getTargetAngleForConfig(config);
   const isHoldMode =
     config.mode === 'hold' ||
+    config.mode === 'hold_rep' ||
     config.mode === 'rom_hold' ||
     config.mode === 'isometric_hold' ||
     telemetry.phase === 'PEAK_HOLD';
@@ -994,7 +1036,7 @@ export default function AiMotionCoachModal({
       : telemetry.peakRom;
 
   return (
-    <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-1 sm:p-3 z-50 animate-fade-in font-sans">
+    <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-1 sm:p-3 z-[80] animate-fade-in font-sans">
       <div className="bg-slate-900 rounded-3xl max-w-[98vw] 2xl:max-w-[1520px] w-full overflow-hidden shadow-2xl border border-slate-700/80 flex flex-col h-[96vh] max-h-[96vh] animate-slide-up text-white relative">
         {/* TOP HEADER */}
         <div className="no-print px-4 py-2.5 sm:px-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0 flex-wrap gap-2">
@@ -1184,7 +1226,7 @@ export default function AiMotionCoachModal({
                     </div>
                   </div>
 
-                  {/* Reference Video / Thumbnail Canvas */}
+                  {/* Reference Video Canvas (YouTube Embed or Hospital Library MP4) */}
                   <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
                     {resolveYouTubeEmbedUrl(exercise) ? (
                       <iframe
@@ -1194,48 +1236,25 @@ export default function AiMotionCoachModal({
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                         allowFullScreen
                       />
+                    ) : exercise?.videoUrl ? (
+                      <video
+                        key={exercise.videoUrl}
+                        src={exercise.videoUrl}
+                        controls
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        className="w-full h-full object-contain"
+                      />
                     ) : (
-                      <>
-                        <video
-                          ref={demoVideoRef}
-                          src={getExerciseDemoVideo(exercise?.title)}
-                          poster={exercise?.thumbnail}
-                          playsInline
-                          loop
-                          autoPlay
-                          muted={isDemoMuted}
-                          className="w-full h-full object-cover"
-                        />
-                        <div className="absolute bottom-2 right-2 z-20 flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={toggleDemoPlay}
-                            className="w-6 h-6 rounded bg-slate-900/90 text-white flex items-center justify-center border border-slate-700 cursor-pointer"
-                          >
-                            {isDemoPlaying ? <Pause size={10} /> : <Play size={10} />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsDemoMuted((p) => {
-                                const n = !p;
-                                if (demoVideoRef.current) demoVideoRef.current.muted = n;
-                                return n;
-                              });
-                            }}
-                            className="w-6 h-6 rounded bg-slate-900/90 text-white flex items-center justify-center border border-slate-700 cursor-pointer"
-                          >
-                            {isDemoMuted ? <VolumeX size={10} /> : <Volume2 size={10} />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={restartDemo}
-                            className="w-6 h-6 rounded bg-slate-900/90 text-white flex items-center justify-center border border-slate-700 cursor-pointer"
-                          >
-                            <RotateCcw size={10} />
-                          </button>
-                        </div>
-                      </>
+                      <iframe
+                        className="w-full h-full aspect-video rounded-xl shadow-sm"
+                        src={getExerciseDemoVideo(exercise?.title)}
+                        title={exercise?.title || 'Exercise Demonstration'}
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
                     )}
                   </div>
 
@@ -1276,11 +1295,9 @@ export default function AiMotionCoachModal({
                             : 'Acquiring Hand...'
                           : telemetry.outOfFrame
                             ? (telemetry.feedback || 'Keep arm in frame')
-                            : telemetry.formSeverity === 'error'
-                              ? 'Form Alert'
-                              : telemetry.formSeverity === 'warning'
-                                ? 'Minor Adjustment'
-                                : 'Good Form ✓'}
+                            : telemetry.formSeverity === 'error' || telemetry.formSeverity === 'warning'
+                              ? (telemetry.formStatusLabel || telemetry.feedback || 'Adjust Form')
+                              : 'Optimal Alignment'}
                       </span>
                     </div>
 
@@ -1412,15 +1429,28 @@ export default function AiMotionCoachModal({
                           : 'bg-slate-950/85 border-slate-700/80'
                       }`}
                     >
-                      <span
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-black font-mono border ${
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreferredArm((prev) =>
+                            prev === 'auto' ? 'left' : prev === 'left' ? 'right' : 'auto'
+                          )
+                        }
+                        title="Toggle active tracked arm (Auto / Left / Right)"
+                        className={`pointer-events-auto cursor-pointer px-1.5 py-0.5 rounded-md text-[10px] font-black font-mono border transition-colors ${
                           repCountedFlash
                             ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                            : 'bg-slate-800 text-sky-300 border-slate-700'
+                            : preferredArm !== 'auto'
+                              ? 'bg-blue-600 text-white border-blue-400'
+                              : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
                         }`}
                       >
-                        {telemetry.activeSide === 'left' ? 'L' : 'R'}
-                      </span>
+                        {preferredArm === 'auto'
+                          ? `${telemetry.activeSide === 'left' ? 'L' : 'R'}·AUTO`
+                          : preferredArm === 'left'
+                            ? 'L·LOCK'
+                            : 'R·LOCK'}
+                      </button>
 
                       <div className="relative w-3.5 h-32 rounded-full bg-slate-800/90 border border-slate-700 overflow-hidden flex flex-col justify-end">
                         <div
@@ -1663,6 +1693,21 @@ export default function AiMotionCoachModal({
                       <span className="text-[10px] text-slate-400 font-bold uppercase block">Peak ROM</span>
                       <span className="text-lg font-black font-mono text-sky-400">
                         {telemetry.peakRom !== null ? `${telemetry.peakRom}${metricUnit}` : '--'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Hold Elapsed</span>
+                      <span className="text-sm font-black font-mono text-emerald-400">
+                        {Number(telemetry.holdSeconds || 0).toFixed(1)}s
+                      </span>
+                    </div>
+                    <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Form Warnings</span>
+                      <span className={`text-sm font-black font-mono ${(telemetry.formWarningsCount || 0) > 0 ? 'text-amber-400' : 'text-slate-200'}`}>
+                        {telemetry.formWarningsCount || 0}
                       </span>
                     </div>
                   </div>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
-import { EMA_ALPHA, HUD_COLORS, resolveExerciseConfig } from '../data/rehabExerciseConfig';
+import { EMA_ALPHA, HUD_COLORS, resolveExerciseConfig } from '../data/verifiedExercises';
 import {
   createEvaluatorState,
   evaluateRehabFrame,
   getActiveRenderTopology,
+  getHipOrVerticalFallback,
   smoothLandmarksEMA,
 } from '../utils/rehabExerciseEvaluator';
 
@@ -16,31 +17,23 @@ const WASM_URLS = [
 
 const POSE_MODEL_URL = '/models/pose_landmarker_lite.task';
 
-// Clean anatomical frame (no awkward face-to-shoulder triangles or messy palm triangles)
+// Clean full-body anatomical frame
 const SECONDARY_POSTURE_EDGES = [
-  // Clavicle & Torso frame
   [11, 12], [11, 23], [12, 24], [23, 24],
-  // Arms
   [11, 13], [13, 15],
   [12, 14], [14, 16],
-  // Legs (only shown when lower body is in frame)
   [23, 25], [25, 27],
   [24, 26], [26, 28],
 ];
 
-// Subtle wrist-to-finger precision rays (clean anatomical silhouette without triangles)
 const HAND_POINTER_EDGES = [
-  [15, 19], [15, 21], // Left wrist -> index & thumb
-  [16, 20], [16, 22], // Right wrist -> index & thumb
+  [15, 19], [15, 21],
+  [16, 20], [16, 22],
 ];
 
-const SECONDARY_JOINTS = [
-  11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28,
-];
-
+const SECONDARY_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const HAND_TIP_JOINTS = [19, 20, 21, 22];
 
-// Shared singleton promise for PoseLandmarker to make switching exercises instantaneous
 let sharedLandmarkerPromise = null;
 
 async function getOrCreatePoseLandmarker() {
@@ -61,7 +54,6 @@ async function getOrCreatePoseLandmarker() {
       throw lastErr || new Error('Failed to load MediaPipe Tasks Vision WASM runtime.');
     }
 
-    // Try GPU delegate first for 30-60 FPS, fallback cleanly to CPU if WebGL delegate fails
     for (const delegate of ['GPU', 'CPU']) {
       try {
         const landmarker = await PoseLandmarker.createFromOptions(vision, {
@@ -92,7 +84,7 @@ async function getOrCreatePoseLandmarker() {
 }
 
 /**
- * Resolve the 3 points [A, Vertex, C] for drawing a live AR goniometer protractor arc at the active joint.
+ * Resolve the 3 points [A, Vertex, C] for drawing the live AR goniometer arc for each detector mode.
  */
 function getGoniometerTriplet(lm, config, evalResult) {
   const side = evalResult.activeSide === 'left' ? 'left' : 'right';
@@ -102,32 +94,48 @@ function getGoniometerTriplet(lm, config, evalResult) {
   const hIdx = side === 'left' ? 23 : 24;
   const kIdx = side === 'left' ? 25 : 26;
   const aIdx = side === 'left' ? 27 : 28;
+  const modeId = config?.detectorKey || config?.trackingMode || config?.exerciseKey || config?.id || '';
 
   if (
-    config.id === 'seated-active-shoulder-abduction' ||
-    config.id === 'seated-overhead-reach' ||
-    config.id === 'shoulder-wall-crawls'
+    modeId === 'elbow_flexion' ||
+    modeId === 'seated_elbow_flexion' ||
+    modeId === 'shoulder_press' ||
+    modeId === 'shoulder_rotation'
   ) {
-    const aSide = evalResult.angleJointIdx === 11 ? 'left' : evalResult.angleJointIdx === 12 ? 'right' : side;
-    const shoulderIdx = aSide === 'left' ? 11 : 12;
-    const elbowIdx = aSide === 'left' ? 13 : 14;
-    const hipIdx = aSide === 'left' ? 23 : 24;
-    const hPt = (lm[hipIdx]?.visibility ?? 0) >= 0.6
-      ? lm[hipIdx]
-      : (lm[shoulderIdx] ? { x: lm[shoulderIdx].x, y: lm[shoulderIdx].y + 0.3, visibility: 0.9 } : null);
-    return [hPt, lm[shoulderIdx], lm[elbowIdx]];
-  }
-  if (config.id === 'seated-elbow-flexion') {
     return [lm[sIdx], lm[eIdx], lm[wIdx]];
   }
-  if (config.id === 'straight-leg-raises') {
-    const sPt = (lm[sIdx]?.visibility ?? 0) >= 0.45
-      ? lm[sIdx]
-      : (lm[hIdx] ? { x: lm[hIdx].x - 0.35, y: lm[hIdx].y, visibility: 0.9 } : null);
-    return [sPt, lm[hIdx], lm[aIdx]];
+  if (
+    modeId === 'shoulder_abduction' ||
+    modeId === 'seated_shoulder_abduction' ||
+    modeId === 'bilateral_arm_raise' ||
+    modeId === 'lateral_arm_hold' ||
+    modeId === 'seated_lateral_arm_hold'
+  ) {
+    const hipPt = getHipOrVerticalFallback(lm, side);
+    return [hipPt, lm[sIdx], lm[eIdx]];
   }
-  if (config.id === 'quad-sets') {
+  if ((modeId === 'scapular_posture_hold' || modeId === 'seated_scapular_posture_hold') && lm[11] && lm[12] && lm[23] && lm[24]) {
+    const midS = { x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2, visibility: 0.9 };
+    const midH = { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2, visibility: 0.9 };
+    const refUp = { x: midH.x, y: midH.y - 0.3, visibility: 0.9 };
+    return [refUp, midH, midS];
+  }
+  if (modeId === 'knee_extension' || modeId === 'squat_sit_stand') {
     return [lm[hIdx], lm[kIdx], lm[aIdx]];
+  }
+  if (modeId === 'neck_mobility' && lm[11] && lm[12] && lm[0]) {
+    const midS = { x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2, visibility: 0.9 };
+    const refUp = { x: midS.x, y: midS.y - 0.3, visibility: 0.9 };
+    return [refUp, midS, lm[0]];
+  }
+  if (
+    modeId === 'overhead_reach' ||
+    modeId === 'seated_overhead_reach' ||
+    modeId === 'shoulder_flexion' ||
+    modeId === 'seated_shoulder_flexion'
+  ) {
+    const hipPt = getHipOrVerticalFallback(lm, side);
+    return [hipPt, lm[sIdx], lm[wIdx]];
   }
   return null;
 }
@@ -155,7 +163,7 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Subtle Dashed Spine Centerline (Shoulder Midpoint -> Hip Midpoint)
+  // 1. Subtle Dashed Spine Centerline
   const lS = lm[11];
   const rS = lm[12];
   const lH = lm[23];
@@ -177,7 +185,7 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.restore();
   }
 
-  // 2. Clean Secondary Body Frame (fine minimalist clinical lines)
+  // 2. Clean Secondary Upper-Body Frame
   SECONDARY_POSTURE_EDGES.forEach(([i, j]) => {
     const p1 = lm[i];
     const p2 = lm[j];
@@ -210,7 +218,6 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.stroke();
   });
 
-  // Minimalist secondary joint rings & fingertip micro-dots
   SECONDARY_JOINTS.forEach((idx) => {
     if (activeJointSet.has(idx)) return;
     const pt = lm[idx];
@@ -234,7 +241,7 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.fill();
   });
 
-  // 3. Live Dynamic Goniometer Protractor Arc at Active Joint
+  // 3. Live Dynamic Goniometer Arc at Active Joint
   if (evalResult.angle !== null) {
     const triplet = getGoniometerTriplet(lm, config, evalResult);
     if (triplet && triplet[0] && triplet[1] && triplet[2]) {
@@ -245,7 +252,6 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
         const a1 = Math.atan2(pA.y * height - vy, pA.x * width - vx);
         const a2 = Math.atan2(pC.y * height - vy, pC.x * width - vx);
 
-        // Always draw the shorter interior sweep (<= 180°)
         let diff = a2 - a1;
         while (diff > Math.PI) diff -= 2 * Math.PI;
         while (diff < -Math.PI) diff += 2 * Math.PI;
@@ -272,7 +278,7 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     }
   }
 
-  // 4. Precision Active Exercise Bones (Dual-Layer Vector Stroke)
+  // 4. Active Exercise Bones
   activeConnections.forEach(([i, j]) => {
     const p1 = lm[i];
     const p2 = lm[j];
@@ -284,7 +290,6 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
       ? (evalResult.formSeverity === 'warning' ? HUD_COLORS.WARNING : HUD_COLORS.ERROR)
       : baseColor;
 
-    // Subtle soft aura
     ctx.beginPath();
     ctx.moveTo(p1.x * width, p1.y * height);
     ctx.lineTo(p2.x * width, p2.y * height);
@@ -293,7 +298,6 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.lineWidth = (isSegmentBroken ? 8 : 6.5) * scale;
     ctx.stroke();
 
-    // Crisp colored bone vector
     ctx.beginPath();
     ctx.moveTo(p1.x * width, p1.y * height);
     ctx.lineTo(p2.x * width, p2.y * height);
@@ -302,7 +306,6 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.lineWidth = (isSegmentBroken ? 3.2 : 2.6) * scale;
     ctx.stroke();
 
-    // Fine white precision core filament
     ctx.beginPath();
     ctx.moveTo(p1.x * width, p1.y * height);
     ctx.lineTo(p2.x * width, p2.y * height);
@@ -313,7 +316,7 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     ctx.globalAlpha = 1;
   });
 
-  // 5. Precision Clinical Telemetry Reticles (Open Rings + Center Crosshair Dot)
+  // 5. Clinical Telemetry Reticles
   activeJoints.forEach((idx) => {
     const pt = lm[idx];
     if (!pt || (pt.visibility ?? 0) < 0.2) return;
@@ -337,30 +340,26 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
       ctx.globalAlpha = 1;
     }
 
-    // Dark translucent reticle body
     ctx.beginPath();
     ctx.arc(x, y, outerR, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
     ctx.fill();
 
-    // Crisp colored ring border
     ctx.strokeStyle = nodeColor;
     ctx.lineWidth = 2.2 * scale;
     ctx.stroke();
 
-    // Tiny bright center pinpoint
     ctx.beginPath();
     ctx.arc(x, y, 2 * scale, 0, Math.PI * 2);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
   });
 
-  // 6. Crisp Angle Telemetry Tag (un-mirrored upright pill)
+  // 6. Upright Angle Telemetry Pill (un-mirrored relative to mirrored canvas)
   if (evalResult.angle !== null && evalResult.angleJointIdx !== null) {
     const anchor = lm[evalResult.angleJointIdx];
     if (anchor && (anchor.visibility ?? 0) > 0.25) {
-      const unitSuffix = config.id === 'standing-scapular-retractions' ? '%' : '°';
-      const label = `${evalResult.angle}${unitSuffix}`;
+      const label = `${evalResult.angle}°`;
       const ax = anchor.x * width;
       const ay = anchor.y * height;
 
@@ -400,6 +399,7 @@ export function useRehabPoseTracker({
   videoRef,
   canvasRef,
   exercise,
+  preferredSide = 'auto',
   enabled = true,
   onRepCompleted,
   onRepRejected,
@@ -414,11 +414,13 @@ export function useRehabPoseTracker({
   const fpsWindowStartRef = useRef(0);
   const lastUiSyncRef = useRef(0);
   const wasGatePassedRef = useRef(false);
+  const preferredSideRef = useRef(preferredSide);
 
   const onRepCompletedRef = useRef(onRepCompleted);
   const onRepRejectedRef = useRef(onRepRejected);
   const onGatePassedRef = useRef(onGatePassed);
   useEffect(() => {
+    preferredSideRef.current = preferredSide;
     onRepCompletedRef.current = onRepCompleted;
     onRepRejectedRef.current = onRepRejected;
     onGatePassedRef.current = onGatePassed;
@@ -432,17 +434,21 @@ export function useRehabPoseTracker({
     gateProgress: 100,
     trackingOk: false,
     outOfFrame: true,
-    activeSide: 'right',
+    activeSide: preferredSide === 'left' ? 'left' : 'right',
     stage: 'DOWN',
     phase: 'IDLE',
     repCount: 0,
     angle: null,
     peakRom: null,
+    peakRomAngle: null,
+    holdSeconds: 0,
     holdProgress: 0,
     holdRemainingSec: 0,
-    holdTargetSec: (config.thresholds?.holdMs || 0) / 1000,
+    holdTargetSec: 0,
     holdPaused: false,
     romProgress: 0,
+    formWarningsCount: 0,
+    formStatusLabel: 'Optimal Alignment',
     statusColor: HUD_COLORS.WARNING,
     formSeverity: 'warning',
     feedback: config.setupPrompt,
@@ -457,17 +463,21 @@ export function useRehabPoseTracker({
       gateProgress: 100,
       trackingOk: false,
       outOfFrame: true,
-      activeSide: 'right',
+      activeSide: preferredSideRef.current === 'left' ? 'left' : 'right',
       stage: 'DOWN',
       phase: 'IDLE',
       repCount: 0,
       angle: null,
       peakRom: null,
+      peakRomAngle: null,
+      holdSeconds: 0,
       holdProgress: 0,
       holdRemainingSec: 0,
-      holdTargetSec: (config.thresholds?.holdMs || 0) / 1000,
+      holdTargetSec: 0,
       holdPaused: false,
       romProgress: 0,
+      formWarningsCount: 0,
+      formStatusLabel: 'Optimal Alignment',
       statusColor: HUD_COLORS.WARNING,
       formSeverity: 'warning',
       feedback: config.setupPrompt,
@@ -523,7 +533,6 @@ export function useRehabPoseTracker({
           const detectTs = Math.max(lastVideoTsRef.current + 1, Math.round(now));
           lastVideoTsRef.current = detectTs;
 
-          // Update live camera-tracked FPS counter once per second
           fpsFramesRef.current += 1;
           if (!fpsWindowStartRef.current) {
             fpsWindowStartRef.current = now;
@@ -555,10 +564,10 @@ export function useRehabPoseTracker({
             config,
             evaluatorStateRef.current,
             now,
-            aspectRatio
+            aspectRatio,
+            preferredSideRef.current
           );
 
-          // Render synchronized 1:1 wireframe & active joint overlay using the same smoothed landmarks
           const ctx = canvasEl.getContext('2d');
           if (ctx) {
             drawClinicalCanvasOverlay(
