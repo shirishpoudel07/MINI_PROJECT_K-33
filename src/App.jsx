@@ -70,37 +70,37 @@ function App() {
           const initialLib = getStoredVideoLibrary();
           // Filter out deprecated demo patients (Sarah Jenkins, Marcus Chen, Elena Rodriguez)
           const nonOldDemo = parsed.filter(p => !['Sarah Jenkins', 'Marcus Chen', 'Elena Rodriguez'].includes(p.name));
-          
+
           // Ensure Shirish Poudel is the primary patient assigned to Dr. Alex
           const existingShirish = nonOldDemo.find(p => p.name === 'Shirish Poudel' || p.id === 'p1');
 
-          const finalShirish = existingShirish 
-            ? { 
-                ...initialPatients[0], 
-                ...existingShirish, 
-                name: existingShirish.name || 'Shirish Poudel',
-                condition: existingShirish.condition || initialPatients[0].condition,
-                activeVideos: (() => {
-                  const storedShirish = getStoredPatientExercises('p1', null);
-                  if (storedShirish !== null) {
-                    return normalizeAssignedExercises(storedShirish, [], initialLib);
-                  }
-                  if (Array.isArray(existingShirish?.activeVideos)) {
-                    return normalizeAssignedExercises(existingShirish.activeVideos, [], initialLib);
-                  }
-                  return normalizeAssignedExercises(patientExercises, [], initialLib);
-                })(),
-                messages: cleanClinicalMessages(existingShirish.messages || [], initialLib),
-                notifications: cleanClinicalNotifications(existingShirish.notifications || [], initialLib),
-                assignedDoctor: existingShirish.assignedDoctor !== undefined
-                  ? existingShirish.assignedDoctor
-                  : initialPatients[0].assignedDoctor,
-                assignedDoctorId: existingShirish.assignedDoctorId !== undefined
-                  ? existingShirish.assignedDoctorId
-                  : (existingShirish.assignedDoctor === null ? null : 'doc_1'),
-              } 
+          const finalShirish = existingShirish
+            ? {
+              ...initialPatients[0],
+              ...existingShirish,
+              name: existingShirish.name || 'Shirish Poudel',
+              condition: existingShirish.condition || initialPatients[0].condition,
+              activeVideos: (() => {
+                const storedShirish = getStoredPatientExercises('p1', null);
+                if (storedShirish !== null) {
+                  return normalizeAssignedExercises(storedShirish, [], initialLib);
+                }
+                if (Array.isArray(existingShirish?.activeVideos)) {
+                  return normalizeAssignedExercises(existingShirish.activeVideos, [], initialLib);
+                }
+                return normalizeAssignedExercises(patientExercises, [], initialLib);
+              })(),
+              messages: cleanClinicalMessages(existingShirish.messages || [], initialLib),
+              notifications: cleanClinicalNotifications(existingShirish.notifications || [], initialLib),
+              assignedDoctor: existingShirish.assignedDoctor !== undefined
+                ? existingShirish.assignedDoctor
+                : initialPatients[0].assignedDoctor,
+              assignedDoctorId: existingShirish.assignedDoctorId !== undefined
+                ? existingShirish.assignedDoctorId
+                : (existingShirish.assignedDoctor === null ? null : 'doc_1'),
+            }
             : initialPatients[0];
-          
+
           const userAddedPatients = nonOldDemo
             .filter(p => p.name !== 'Shirish Poudel' && p.id !== 'p1')
             .map(p => ({
@@ -470,14 +470,14 @@ function App() {
           );
           const nextVideos = matchedExisting
             ? normalizeAssignedExercises(
-                existingVideos.map(v =>
-                  ((incomingKey && getExerciseDedupKey(v) === incomingKey) || v.id === assignment.id)
-                    ? { ...v, ...assignment }
-                    : v
-                ),
-                [],
-                currentLib
-              )
+              existingVideos.map(v =>
+                ((incomingKey && getExerciseDedupKey(v) === incomingKey) || v.id === assignment.id)
+                  ? { ...v, ...assignment }
+                  : v
+              ),
+              [],
+              currentLib
+            )
             : normalizeAssignedExercises([assignment, ...existingVideos], [], currentLib);
 
           const existingMessages = cleanClinicalMessages(p.messages || [], currentLib);
@@ -610,16 +610,16 @@ function App() {
 
   const activeVerifiedDoctors = verifiedDoctors.filter(d => d.status !== 'suspended');
   const activeDoctor = currentDoctor || activeVerifiedDoctors[0] || verifiedDoctors[0] || initialVerifiedDoctors[0];
-  const selectedPatient = selectedPatientId 
+  const selectedPatient = selectedPatientId
     ? (patients.find(p => p.id === selectedPatientId) || null)
-    : (authRole === 'doctor' 
-        ? (patients.find(p => isPatientAssignedToDoctor(p, activeDoctor)) || null) 
-        : (patients[0] || initialPatients[0]));
+    : (authRole === 'doctor'
+      ? (patients.find(p => isPatientAssignedToDoctor(p, activeDoctor)) || null)
+      : (patients[0] || initialPatients[0]));
 
   // Derive safe access role cleanly without calling setState in useEffect
   const effectiveAuthRole =
     (authRole === 'doctor' && activeDoctor?.status === 'suspended') ||
-    (authRole === 'patient' && selectedPatient?.status === 'deactivated')
+      (authRole === 'patient' && selectedPatient?.status === 'deactivated')
       ? 'landing'
       : authRole;
 

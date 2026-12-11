@@ -214,7 +214,7 @@ server.listen(PORT, () => {
 function gracefulShutdown() {
   try {
     io.close();
-  } catch {}
+  } catch { }
   server.close(() => {
     process.exit(0);
   });
