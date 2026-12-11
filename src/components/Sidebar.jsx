@@ -36,13 +36,14 @@ export default function Sidebar({
   const [searchQuery, setSearchQuery] = useState('');
 
   // Calculate assigned patients strictly for the currently active doctor
-  const assignedPatients = patients.filter(patient => isPatientAssignedToDoctor(patient, currentDoctor));
+  const safePatients = Array.isArray(patients) ? patients.filter(Boolean) : [];
+  const assignedPatients = safePatients.filter(patient => isPatientAssignedToDoctor(patient, currentDoctor));
 
   // Scope filter: 'assigned' (My Patients strictly) | 'all' (All Patients - Names Only)
   const [filterScope, setFilterScope] = useState('assigned');
 
   // Filter patients dynamically based on doctor scope and search query
-  const filteredPatients = patients.filter(patient => {
+  const filteredPatients = safePatients.filter(patient => {
     // 1. Doctor Scope filter
     if (filterScope === 'assigned' && currentDoctor) {
       if (!isPatientAssignedToDoctor(patient, currentDoctor)) return false;
@@ -53,12 +54,12 @@ export default function Sidebar({
     if (!q) return true;
     if (filterScope === 'all') {
       // In all patients mode, only match names
-      return patient.name.toLowerCase().includes(q);
+      return (patient.name || '').toLowerCase().includes(q);
     }
     return (
-      patient.name.toLowerCase().includes(q) ||
-      patient.condition.toLowerCase().includes(q) ||
-      `${patient.adherenceScore}%`.includes(q) ||
+      (patient.name || '').toLowerCase().includes(q) ||
+      (patient.condition || '').toLowerCase().includes(q) ||
+      `${patient.adherenceScore ?? 0}%`.includes(q) ||
       (patient.assignedDoctor || '').toLowerCase().includes(q)
     );
   });
@@ -309,7 +310,7 @@ export default function Sidebar({
               const isAssigned = isPatientAssignedToDoctor(patient, currentDoctor);
               const isNameOnly = filterScope === 'all' && !isAssigned;
               const hasReport = !isNameOnly && !!patient.medicalReport;
-              const painAlert = !isNameOnly ? evaluatePainRedFlags(patient.painLogs || []) : { isRedFlag: false };
+              const painAlert = !isNameOnly ? evaluatePainRedFlags(patient?.painLogs ?? []) : { isRedFlag: false };
 
               return (
                 <li key={patient.id}>

@@ -31,13 +31,20 @@ import {
 
 function hydratePatientWithRealAnalytics(patient) {
   if (!patient || !patient.id) return patient;
-  const logs = getStoredWorkoutLogs(patient.id, patient.exerciseLogs || []);
-  const painLogs = getStoredPainLogs(patient.id, patient.painLogs || []);
+  const serverExerciseLogs = Array.isArray(patient.exerciseLogs)
+    ? patient.exerciseLogs
+    : (Array.isArray(patient.logs) ? patient.logs : []);
+  const logs = getStoredWorkoutLogs(patient.id, serverExerciseLogs);
+  const painLogs = getStoredPainLogs(patient.id, Array.isArray(patient.painLogs) ? patient.painLogs : []);
   const metrics = computePatientAnalytics(logs);
   return {
     ...patient,
     exerciseLogs: logs,
+    logs,
     painLogs,
+    activeVideos: Array.isArray(patient.activeVideos) ? patient.activeVideos : [],
+    messages: Array.isArray(patient.messages) ? patient.messages : [],
+    notifications: Array.isArray(patient.notifications) ? patient.notifications : [],
     adherenceScore: metrics.consistencyPct,
     consistencyStreak: metrics.streak,
     progressData: metrics.weeklyGraph,
@@ -1039,8 +1046,31 @@ function App() {
           patients={patients}
           verifiedDoctors={activeVerifiedDoctors}
           allDoctors={verifiedDoctors}
-          onPatientLogin={(patientId) => {
-            setSelectedPatientId(patientId || 'p1');
+          onPatientLogin={(patientId, authenticatedPatient = null) => {
+            if (authenticatedPatient?.id) {
+              const currentLib = getStoredVideoLibrary();
+              const hydrated = hydratePatientWithRealAnalytics({
+                ...authenticatedPatient,
+                activeVideos: normalizeAssignedExercises(
+                  Array.isArray(authenticatedPatient.activeVideos) ? authenticatedPatient.activeVideos : [],
+                  [],
+                  currentLib
+                ),
+                messages: cleanClinicalMessages(authenticatedPatient.messages || [], currentLib),
+                notifications: cleanClinicalNotifications(authenticatedPatient.notifications || [], currentLib),
+                exerciseLogs: Array.isArray(authenticatedPatient.exerciseLogs)
+                  ? authenticatedPatient.exerciseLogs
+                  : (Array.isArray(authenticatedPatient.logs) ? authenticatedPatient.logs : []),
+                painLogs: Array.isArray(authenticatedPatient.painLogs) ? authenticatedPatient.painLogs : [],
+              });
+              setPatients((prev) => {
+                const exists = prev.some((p) => p?.id === hydrated.id);
+                return exists
+                  ? prev.map((p) => (p?.id === hydrated.id ? { ...p, ...hydrated } : p))
+                  : [hydrated, ...prev];
+              });
+            }
+            setSelectedPatientId(patientId || authenticatedPatient?.id || 'p1');
             navigateRoute('patient', '/');
             setCurrentView('portal');
           }}

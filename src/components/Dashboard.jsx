@@ -24,7 +24,8 @@ export default function Dashboard({
   }, []);
 
   // Filter patients assigned strictly to the currently active doctor
-  const myAssignedPatients = patients.filter(p => isPatientAssignedToDoctor(p, doctor));
+  const safePatients = Array.isArray(patients) ? patients.filter(Boolean) : [];
+  const myAssignedPatients = safePatients.filter(p => isPatientAssignedToDoctor(p, doctor));
   const activeCohort = myAssignedPatients;
   const cohortWithAnalytics = activeCohort.map(p => ({
     patient: p,
@@ -32,13 +33,13 @@ export default function Dashboard({
   }));
   const totalPatients = activeCohort.length;
   const avgAdherence = totalPatients > 0
-    ? Math.round(cohortWithAnalytics.reduce((sum, item) => sum + item.analytics.consistencyPct, 0) / totalPatients)
+    ? Math.round(cohortWithAnalytics.reduce((sum, item) => sum + (item?.analytics?.consistencyPct ?? 0), 0) / totalPatients)
     : 0;
 
   // Real items needing clinician attention strictly from workout consistency & unread messages
   const realAttentionItems = [];
   cohortWithAnalytics.forEach(({ patient: p, analytics }) => {
-    if (analytics.hasLogs && analytics.consistencyPct < 50) {
+    if (analytics?.hasLogs && analytics.consistencyPct < 50) {
       realAttentionItems.push({
         id: p.id,
         name: p.name,
@@ -47,7 +48,7 @@ export default function Dashboard({
         type: 'alert'
       });
     }
-    const lastMsg = p.messages?.[p.messages.length - 1];
+    const lastMsg = p?.messages?.[p.messages.length - 1];
     if (lastMsg && lastMsg.sender === 'patient') {
       realAttentionItems.push({
         id: p.id,
@@ -72,9 +73,9 @@ export default function Dashboard({
   const [todayKey] = useState(() => toLocalDateKey());
   const realWorkoutEvents = cohortWithAnalytics
     .flatMap(({ patient: p, analytics }) =>
-      analytics.logs.map((log) => ({
+      (analytics?.logs ?? []).map((log) => ({
         id: log.id,
-        text: `${p.name} logged ${log.repsCompleted} reps of "${log.title}"`,
+        text: `${p?.name || 'Patient'} logged ${log.repsCompleted} reps of "${log.title}"`,
         time: log.date === todayKey ? 'Today' : log.date,
         completedAt: log.completedAt,
         type: 'exercise',

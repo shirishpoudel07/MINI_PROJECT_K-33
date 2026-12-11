@@ -133,12 +133,22 @@ export async function ensureInitialPatientsSeeded() {
           { name: { equals: 'Shirish Poudel', mode: 'insensitive' } },
         ],
       },
-      select: { id: true },
+      select: { id: true, passwordHash: true, pin: true },
     });
 
-    if (existing) return;
-
     const seedSecret = getPatientSeedPin();
+    if (existing) {
+      const hasHash = Boolean(String(existing.passwordHash || '').trim());
+      const hasPin = Boolean(String(existing.pin || '').trim());
+      if (!hasHash && !hasPin && seedSecret) {
+        await prisma.patient.update({
+          where: { id: existing.id },
+          data: { passwordHash: hashPassword(seedSecret), pin: '' },
+        });
+      }
+      return;
+    }
+
     const assignedDoc = await prisma.doctor.findUnique({ where: { id: 'doc_1' } });
     await prisma.patient.create({
       data: {
@@ -247,7 +257,10 @@ export function formatPatientRecord(p) {
     }
   }
 
-  const logs = (p.exerciseLogs || []).map(formatLogRecord);
+  const rawExerciseLogs = Array.isArray(p.exerciseLogs)
+    ? p.exerciseLogs
+    : (Array.isArray(p.logs) ? p.logs : []);
+  const logs = rawExerciseLogs.map(formatLogRecord);
   const metrics = computeBackendAnalytics(logs);
   const { passwordHash: _ignoredHash, pin: _ignoredPin, ...safePatient } = p;
 
@@ -298,12 +311,13 @@ export function formatPatientRecord(p) {
 
   return {
     ...safePatient,
-    messages: cleanedMessages,
+    messages: Array.isArray(cleanedMessages) ? cleanedMessages : [],
     adherenceScore: metrics.adherenceScore,
     consistencyStreak: metrics.consistencyStreak,
     exerciseLogs: logs,
-    painLogs: p.painLogs || [],
-    activeVideos: formattedVideos,
+    logs,
+    painLogs: Array.isArray(p.painLogs) ? p.painLogs : [],
+    activeVideos: Array.isArray(formattedVideos) ? formattedVideos : [],
     medicalReport,
   };
 }
@@ -408,6 +422,27 @@ export const getPatientById = async (req, res) => {
   }
 };
 
+function matchPatientByIdentifier(patients = [], lookup = '') {
+  const clean = String(lookup || '').trim().toLowerCase();
+  if (!clean) return null;
+  const list = Array.isArray(patients) ? patients : [];
+
+  const exactMatch = list.find((p) => {
+    const id = (p.id || '').toLowerCase();
+    const pEmail = (p.email || '').toLowerCase();
+    const pName = (p.name || '').toLowerCase();
+    return id === clean || pEmail === clean || pName === clean;
+  });
+  if (exactMatch) return exactMatch;
+
+  return (
+    list.find((p) => {
+      const pName = (p.name || '').toLowerCase();
+      return pName.includes(clean);
+    }) || null
+  );
+}
+
 export const loginPatient = async (req, res) => {
   const { identifier, email, patientId, password, pin } = req.body || {};
   const lookup = String(email || identifier || patientId || '').trim().toLowerCase();
@@ -418,6 +453,7 @@ export const loginPatient = async (req, res) => {
   }
 
   try {
+    await ensureInitialPatientsSeeded();
     const patients = await prisma.patient.findMany({
       include: {
         activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
@@ -427,12 +463,7 @@ export const loginPatient = async (req, res) => {
       },
     });
 
-    const matched = patients.find((p) => {
-      const id = (p.id || '').toLowerCase();
-      const pEmail = (p.email || '').toLowerCase();
-      const pName = (p.name || '').toLowerCase();
-      return id === lookup || pEmail === lookup || pName === lookup || pName.includes(lookup);
-    });
+    const matched = matchPatientByIdentifier(patients, lookup);
 
     if (!matched) {
       return res.status(401).json({ error: 'Patient account not found.' });
@@ -444,23 +475,34 @@ export const loginPatient = async (req, res) => {
       });
     }
 
-    const matchesPassword = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
-    const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+    const hasHash = Boolean(String(matched.passwordHash || '').trim());
+    const hasPin = Boolean(String(matched.pin || '').trim());
+    const matchesPassword = hasHash ? verifyPassword(secret, matched.passwordHash) : false;
+    const matchesPin = Boolean(hasPin && safeCompareSecret(secret, matched.pin));
+    const fallbackPin = getPatientSeedPin();
+    const matchesSeed =
+      !hasHash && !hasPin && Boolean(fallbackPin && safeCompareSecret(secret, fallbackPin));
 
-    if (!matchesPassword && !matchesPin) {
+    if (!matchesPassword && !matchesPin && !matchesSeed) {
       return res.status(401).json({ error: 'Invalid patient PIN or password.' });
+    }
+
+    if (matchesSeed) {
+      try {
+        await prisma.patient.update({
+          where: { id: matched.id },
+          data: { passwordHash: hashPassword(fallbackPin), pin: '' },
+        });
+      } catch {
+        // Non-fatal backfill
+      }
     }
 
     return res.json({ patient: formatPatientRecord(matched) });
   } catch (error) {
     if (isDbConnectionError(error)) {
       const store = await readLocalStore();
-      const matched = store.patients.find((p) => {
-        const id = (p.id || '').toLowerCase();
-        const pEmail = (p.email || '').toLowerCase();
-        const pName = (p.name || '').toLowerCase();
-        return id === lookup || pEmail === lookup || pName === lookup || pName.includes(lookup);
-      });
+      const matched = matchPatientByIdentifier(store.patients, lookup);
       if (!matched) {
         return res.status(401).json({ error: 'Patient account not found.' });
       }
@@ -469,10 +511,13 @@ export const loginPatient = async (req, res) => {
           error: 'Your patient account has been deactivated by Hospital Administration.',
         });
       }
-      const matchesPassword = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
-      const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+      const hasHash = Boolean(String(matched.passwordHash || '').trim());
+      const hasPin = Boolean(String(matched.pin || '').trim());
+      const matchesPassword = hasHash ? verifyPassword(secret, matched.passwordHash) : false;
+      const matchesPin = Boolean(hasPin && safeCompareSecret(secret, matched.pin));
       const fallbackPin = getPatientSeedPin();
-      const matchesSeed = !matched.passwordHash && !matched.pin && fallbackPin && safeCompareSecret(secret, fallbackPin);
+      const matchesSeed =
+        !hasHash && !hasPin && Boolean(fallbackPin && safeCompareSecret(secret, fallbackPin));
       if (!matchesPassword && !matchesPin && !matchesSeed) {
         return res.status(401).json({ error: 'Invalid patient PIN or password.' });
       }
@@ -567,7 +612,8 @@ export const createPatient = async (req, res) => {
       include: {
         activeVideos: { include: { video: true } },
         messages: true,
-        exerciseLogs: true,
+        exerciseLogs: { include: { assignment: true } },
+        painLogs: true,
       },
     });
 

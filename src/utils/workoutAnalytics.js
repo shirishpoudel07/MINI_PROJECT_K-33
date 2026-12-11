@@ -235,11 +235,16 @@ export function buildWeeklyGraphData(logs = [], referenceDate = new Date()) {
  * Returns 0% consistency, 0 streak, and flat 0-value 7-day graph when no logs exist.
  */
 export function computePatientAnalytics(patientOrLogs, referenceDate = new Date()) {
-  const isPatientObj = patientOrLogs && !Array.isArray(patientOrLogs) && typeof patientOrLogs === 'object';
-  const patientId = isPatientObj ? patientOrLogs.id : '';
+  const isPatientObj = Boolean(patientOrLogs && !Array.isArray(patientOrLogs) && typeof patientOrLogs === 'object');
+  const patientId = isPatientObj ? (patientOrLogs?.id || '') : '';
+  const sourceLogs = isPatientObj
+    ? (Array.isArray(patientOrLogs?.exerciseLogs)
+        ? patientOrLogs.exerciseLogs
+        : (Array.isArray(patientOrLogs?.logs) ? patientOrLogs.logs : []))
+    : (Array.isArray(patientOrLogs) ? patientOrLogs : []);
   const rawLogs = isPatientObj
-    ? getStoredWorkoutLogs(patientId, patientOrLogs.exerciseLogs || [])
-    : mergeWorkoutLogs(patientOrLogs || [], [], '');
+    ? getStoredWorkoutLogs(patientId, sourceLogs)
+    : mergeWorkoutLogs(sourceLogs, [], '');
 
   const weeklyGraph = buildWeeklyGraphData(rawLogs, referenceDate);
   const streak = calculateStreakFromLogs(rawLogs, referenceDate);

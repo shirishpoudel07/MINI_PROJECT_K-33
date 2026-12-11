@@ -397,7 +397,7 @@ export default function LandingPage({
     try {
       const res = await loginPatient({ identifier: query, password: enteredSecret });
       if (res?.patient) {
-        onPatientLogin(res.patient.id);
+        onPatientLogin(res.patient.id, res.patient);
         return;
       }
       setPatLoginError('Authentication failed. Please check your credentials.');

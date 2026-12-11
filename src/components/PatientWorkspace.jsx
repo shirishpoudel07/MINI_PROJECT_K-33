@@ -70,7 +70,9 @@ export default function PatientWorkspace({
   const patientPainLogs = patient?.painLogs;
   const effectivePainLogs = useMemo(() => {
     const serverLogs =
-      livePainState?.patientId === patientId && Array.isArray(livePainState.logs)
+      Boolean(patientId) &&
+      livePainState?.patientId === patientId &&
+      Array.isArray(livePainState?.logs)
         ? livePainState.logs
         : [];
     const baseLogs = Array.isArray(patientPainLogs) ? patientPainLogs : [];

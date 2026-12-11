@@ -60,6 +60,7 @@ export function sanitizeDoctor(doc) {
     status: doc.status === 'suspended' ? 'suspended' : 'active',
     shortName: doc.shortName || (doc.name ? doc.name.split(',')[0].trim() : ''),
     specialties: doc.specialization ? [doc.specialization] : [],
+    logs: Array.isArray(doc.logs) ? doc.logs : [],
   };
 }
 
@@ -95,19 +96,22 @@ let migratedDoctorPinsOnce = false;
 export function matchDoctorByIdentifier(doctors = [], lookup = '') {
   const clean = String(lookup || '').trim().toLowerCase();
   if (!clean) return null;
+  const list = Array.isArray(doctors) ? doctors : [];
+
+  const exactMatch = list.find((d) => {
+    const id = (d.id || '').toLowerCase();
+    const docEmail = (d.email || '').toLowerCase();
+    const docName = (d.name || '').toLowerCase();
+    const docShort = (d.shortName || '').toLowerCase();
+    return id === clean || docEmail === clean || docName === clean || docShort === clean;
+  });
+  if (exactMatch) return exactMatch;
+
   return (
-    doctors.find((d) => {
-      const id = (d.id || '').toLowerCase();
-      const docEmail = (d.email || '').toLowerCase();
+    list.find((d) => {
       const docName = (d.name || '').toLowerCase();
       const docShort = (d.shortName || '').toLowerCase();
-      return (
-        id === clean ||
-        docEmail === clean ||
-        docName === clean ||
-        docShort === clean ||
-        docName.includes(clean)
-      );
+      return docName.includes(clean) || docShort.includes(clean);
     }) || null
   );
 }
@@ -126,12 +130,21 @@ export async function ensureInitialDoctorsSeeded() {
       const cleanEmail = (d.email || '').toLowerCase();
       const found = existingById.get(d.id);
       if (found) {
-        // Migrate legacy plaintext-seeded initial clinicians to current server SEED_DOCTOR_PIN
-        if (
+        const hasHash = Boolean(String(found.passwordHash || '').trim());
+        const hasPin = Boolean(String(found.pin || '').trim());
+
+        // Backfill seeded clinicians that were created before SEED_DOCTOR_PIN was configured
+        if (!hasHash && !hasPin && seedSecret) {
+          await prisma.doctor.update({
+            where: { id: found.id },
+            data: { passwordHash: hashPassword(seedSecret), pin: '' },
+          });
+        } else if (
+          // Migrate legacy plaintext-seeded initial clinicians to current server SEED_DOCTOR_PIN
           !migratedDoctorPinsOnce &&
           seedSecret &&
-          found.pin &&
-          (!found.passwordHash || verifyPassword(found.pin, found.passwordHash)) &&
+          hasPin &&
+          (!hasHash || verifyPassword(found.pin, found.passwordHash)) &&
           !verifyPassword(seedSecret, found.passwordHash || '')
         ) {
           await prisma.doctor.update({
@@ -208,11 +221,27 @@ export const loginDoctor = async (req, res) => {
       });
     }
 
-    const matchesPassword = matched.passwordHash ? verifyPassword(secret, matched.passwordHash) : false;
-    const matchesPin = Boolean(matched.pin && safeCompareSecret(secret, matched.pin));
+    const hasHash = Boolean(String(matched.passwordHash || '').trim());
+    const hasPin = Boolean(String(matched.pin || '').trim());
+    const matchesPassword = hasHash ? verifyPassword(secret, matched.passwordHash) : false;
+    const matchesPin = Boolean(hasPin && safeCompareSecret(secret, matched.pin));
+    const fallbackPin = getDoctorSeedPin();
+    const matchesSeed =
+      !hasHash && !hasPin && Boolean(fallbackPin && safeCompareSecret(secret, fallbackPin));
 
-    if (!matchesPassword && !matchesPin) {
+    if (!matchesPassword && !matchesPin && !matchesSeed) {
       return res.status(401).json({ error: 'Invalid clinician password or PIN.' });
+    }
+
+    if (matchesSeed) {
+      try {
+        await prisma.doctor.update({
+          where: { id: matched.id },
+          data: { passwordHash: hashPassword(fallbackPin), pin: '' },
+        });
+      } catch {
+        // Non-fatal backfill
+      }
     }
 
     return res.json({ doctor: sanitizeDoctor(matched) });

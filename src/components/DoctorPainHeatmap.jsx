@@ -73,7 +73,9 @@ export default function DoctorPainHeatmap({ patient }) {
   const patientPainLogs = patient?.painLogs;
   const allLogs = useMemo(() => {
     const serverLogs =
-      serverState?.patientId === patientId && Array.isArray(serverState.logs)
+      Boolean(patientId) &&
+      serverState?.patientId === patientId &&
+      Array.isArray(serverState?.logs)
         ? serverState.logs
         : [];
     const baseLogs = Array.isArray(patientPainLogs) ? patientPainLogs : [];
@@ -124,7 +126,7 @@ export default function DoctorPainHeatmap({ patient }) {
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Hover or click any illuminated anatomical zone for {patient.name} to inspect real pain telemetry.
+                Hover or click any illuminated anatomical zone for {patient?.name || 'this patient'} to inspect real pain telemetry.
               </p>
             </div>
           </div>
@@ -196,7 +198,7 @@ export default function DoctorPainHeatmap({ patient }) {
                   No pain reported in this period.
                 </p>
                 <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                  All 8 upper-body zones are neutral because {patient.name} has zero pain entries in the selected timeframe.
+                  All 8 upper-body zones are neutral because {patient?.name || 'this patient'} has zero pain entries in the selected timeframe.
                 </p>
               </div>
             ) : (

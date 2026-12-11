@@ -201,7 +201,8 @@ export const createAdminDoctor = async (req, res) => {
       clinic = 'VirtuHeal Clinical Center',
     } = req.body;
 
-    if (!name?.trim() || !email?.trim() || !password?.trim() || !specialization?.trim() || !license?.trim()) {
+    const secret = String(password || pin || '').trim();
+    if (!name?.trim() || !email?.trim() || !secret || !specialization?.trim() || !license?.trim()) {
       return res.status(400).json({
         error: 'Full Name, Email, Temporary Password, Specialization, and Medical License ID are required.',
       });
@@ -223,8 +224,8 @@ export const createAdminDoctor = async (req, res) => {
         name: cleanName,
         shortName,
         email: cleanEmail,
-        passwordHash: hashPassword(password),
-        pin: pin ? String(pin).trim() : '',
+        passwordHash: hashPassword(secret),
+        pin: '',
         role: 'doctor',
         specialization: String(specialization).trim(),
         license: String(license).trim(),
@@ -242,7 +243,8 @@ export const createAdminDoctor = async (req, res) => {
   } catch (error) {
     if (isDbConnectionError(error)) {
       const { name, email, password, specialization, license, pin = '', clinic = 'VirtuHeal Clinical Center' } = req.body;
-      if (!name?.trim() || !email?.trim() || !password?.trim() || !specialization?.trim() || !license?.trim()) {
+      const secret = String(password || pin || '').trim();
+      if (!name?.trim() || !email?.trim() || !secret || !specialization?.trim() || !license?.trim()) {
         return res.status(400).json({
           error: 'Full Name, Email, Temporary Password, Specialization, and Medical License ID are required.',
         });
@@ -263,8 +265,8 @@ export const createAdminDoctor = async (req, res) => {
             name: cleanName,
             shortName,
             email: cleanEmail,
-            passwordHash: hashPassword(password),
-            pin: pin ? String(pin).trim() : '',
+            passwordHash: hashPassword(secret),
+            pin: '',
             role: 'doctor',
             specialization: String(specialization).trim(),
             license: String(license).trim(),
@@ -310,6 +312,7 @@ export const updateAdminDoctor = async (req, res) => {
     const rawShort = nextName.split(',')[0].trim();
     const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
     const nextStatus = status !== undefined ? (status === 'suspended' ? 'suspended' : 'active') : existing.status;
+    const secret = String(password || pin || '').trim();
 
     const updated = await prisma.doctor.update({
       where: { id },
@@ -323,10 +326,7 @@ export const updateAdminDoctor = async (req, res) => {
         }),
         ...(license !== undefined && { license: String(license).trim() }),
         ...(clinic !== undefined && { clinic: String(clinic).trim() }),
-        ...(pin !== undefined && String(pin).trim()
-          ? { passwordHash: hashPassword(String(pin).trim()), pin: '' }
-          : {}),
-        ...(password && String(password).trim() ? { passwordHash: hashPassword(password), pin: '' } : {}),
+        ...(secret ? { passwordHash: hashPassword(secret), pin: '' } : {}),
         status: nextStatus,
       },
     });
@@ -375,6 +375,7 @@ export const updateAdminDoctor = async (req, res) => {
           const rawShort = nextName.split(',')[0].trim();
           const shortName = rawShort.toLowerCase().startsWith('dr.') ? rawShort : `Dr. ${rawShort}`;
           const nextStatus = status !== undefined ? (status === 'suspended' ? 'suspended' : 'active') : existing.status;
+          const secret = String(password || pin || '').trim();
           const updated = {
             ...existing,
             name: nextName,
@@ -383,8 +384,7 @@ export const updateAdminDoctor = async (req, res) => {
             ...(specialization !== undefined && { specialization: String(specialization).trim(), title: String(specialization).trim() }),
             ...(license !== undefined && { license: String(license).trim() }),
             ...(clinic !== undefined && { clinic: String(clinic).trim() }),
-            ...(pin !== undefined && String(pin).trim() ? { passwordHash: hashPassword(String(pin).trim()), pin: '' } : {}),
-            ...(password && String(password).trim() ? { passwordHash: hashPassword(password), pin: '' } : {}),
+            ...(secret ? { passwordHash: hashPassword(secret), pin: '' } : {}),
             status: nextStatus,
           };
           db.doctors[idx] = updated;
@@ -425,7 +425,8 @@ export const createAdminPatient = async (req, res) => {
     } = req.body;
 
     const diagNote = String(diagnosis || condition || '').trim();
-    if (!name?.trim() || !email?.trim() || !password?.trim() || !diagNote) {
+    const secret = String(password || pin || '').trim();
+    if (!name?.trim() || !email?.trim() || !secret || !diagNote) {
       return res.status(400).json({
         error: 'Full Name, Email, Temporary Password, and Diagnosis note are required.',
       });
@@ -456,8 +457,8 @@ export const createAdminPatient = async (req, res) => {
         id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         name: String(name).trim(),
         email: cleanEmail,
-        passwordHash: hashPassword(password),
-        pin: pin ? String(pin).trim() : '',
+        passwordHash: hashPassword(secret),
+        pin: '',
         condition: diagNote,
         assignedDoctorId: resolvedDoctorId,
         assignedDoctor: resolvedDoctorName,
@@ -466,9 +467,10 @@ export const createAdminPatient = async (req, res) => {
         consistencyStreak: 0,
       },
       include: {
-        activeVideos: true,
+        activeVideos: { include: { video: true } },
         messages: true,
-        exerciseLogs: true,
+        exerciseLogs: { include: { assignment: true } },
+        painLogs: true,
       },
     });
 
@@ -486,7 +488,8 @@ export const createAdminPatient = async (req, res) => {
     if (isDbConnectionError(error)) {
       const { name, email, password, diagnosis, condition, assignedDoctorId = null, pin = '' } = req.body;
       const diagNote = String(diagnosis || condition || '').trim();
-      if (!name?.trim() || !email?.trim() || !password?.trim() || !diagNote) {
+      const secret = String(password || pin || '').trim();
+      if (!name?.trim() || !email?.trim() || !secret || !diagNote) {
         return res.status(400).json({
           error: 'Full Name, Email, Temporary Password, and Diagnosis note are required.',
         });
@@ -520,8 +523,8 @@ export const createAdminPatient = async (req, res) => {
             id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             name: String(name).trim(),
             email: cleanEmail,
-            passwordHash: hashPassword(password),
-            pin: pin ? String(pin).trim() : '',
+            passwordHash: hashPassword(secret),
+            pin: '',
             condition: diagNote,
             assignedDoctorId: resolvedDoctorId,
             assignedDoctor: resolvedDoctorName,
@@ -556,7 +559,7 @@ export const createAdminPatient = async (req, res) => {
 export const updateAdminPatient = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, condition, assignedDoctorId, status } = req.body;
+    const { name, email, condition, assignedDoctorId, status, password, pin } = req.body;
 
     const existing = await prisma.patient.findUnique({ where: { id } });
     if (!existing) {
@@ -569,6 +572,11 @@ export const updateAdminPatient = async (req, res) => {
     if (condition !== undefined) updateData.condition = String(condition).trim();
     if (status !== undefined) {
       updateData.status = status === 'deactivated' ? 'deactivated' : 'active';
+    }
+    const secret = String(password || pin || '').trim();
+    if (secret) {
+      updateData.passwordHash = hashPassword(secret);
+      updateData.pin = '';
     }
 
     if (email !== undefined) {
@@ -624,7 +632,7 @@ export const updateAdminPatient = async (req, res) => {
   } catch (error) {
     if (isDbConnectionError(error)) {
       const { id } = req.params;
-      const { name, email, condition, assignedDoctorId, status } = req.body;
+      const { name, email, condition, assignedDoctorId, status, password, pin } = req.body;
       try {
         const formatted = await mutateLocalStore((db) => {
           const idx = db.patients.findIndex((p) => p.id === id);
@@ -638,6 +646,11 @@ export const updateAdminPatient = async (req, res) => {
           if (name !== undefined) next.name = String(name).trim();
           if (condition !== undefined) next.condition = String(condition).trim();
           if (status !== undefined) next.status = status === 'deactivated' ? 'deactivated' : 'active';
+          const secret = String(password || pin || '').trim();
+          if (secret) {
+            next.passwordHash = hashPassword(secret);
+            next.pin = '';
+          }
           if (email !== undefined) {
             const cleanEmail = email ? String(email).trim().toLowerCase() : null;
             if (cleanEmail && cleanEmail !== existing.email && db.patients.some((p) => p.id !== id && (p.email || '').toLowerCase() === cleanEmail)) {

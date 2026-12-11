@@ -30,29 +30,32 @@ export default function AnalyticsDashboard({ patients = [] }) {
   const [selectedMetric, setSelectedMetric] = useState('score'); // 'score' | 'exercises'
   const [selectedPatientTab, setSelectedPatientTab] = useState('all'); // 'all' | patient.id
 
-  const patientsWithAnalytics = patients.map((p) => ({
+  const safePatients = Array.isArray(patients) ? patients.filter(Boolean) : [];
+  const patientsWithAnalytics = safePatients.map((p) => ({
     patient: p,
     analytics: computePatientAnalytics(p),
   }));
 
-  const totalPatients = patients.length;
+  const totalPatients = safePatients.length;
   const avgAdherence = totalPatients > 0
-    ? Math.round(patientsWithAnalytics.reduce((acc, item) => acc + item.analytics.consistencyPct, 0) / totalPatients)
+    ? Math.round(patientsWithAnalytics.reduce((acc, item) => acc + (item?.analytics?.consistencyPct ?? 0), 0) / totalPatients)
     : 0;
-  const totalStreaks = patientsWithAnalytics.reduce((acc, item) => acc + item.analytics.streak, 0);
-  const highAdherenceCount = patientsWithAnalytics.filter((item) => item.analytics.consistencyPct >= 80).length;
+  const totalStreaks = patientsWithAnalytics.reduce((acc, item) => acc + (item?.analytics?.streak ?? 0), 0);
+  const highAdherenceCount = patientsWithAnalytics.filter((item) => (item?.analytics?.consistencyPct ?? 0) >= 80).length;
 
   // Filter patients based on search and tab selection
   const filteredEntries = patientsWithAnalytics.filter(({ patient }) => {
+    if (!patient) return false;
     if (selectedPatientTab !== 'all' && patient.id !== selectedPatientTab) {
       return false;
     }
 
+    const q = searchTerm.toLowerCase();
     return (
-      patient.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      patient.condition.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (patient.assignedDoctor && patient.assignedDoctor.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      patient.id.toLowerCase().includes(searchTerm.toLowerCase())
+      (patient.name || '').toLowerCase().includes(q) ||
+      (patient.condition || '').toLowerCase().includes(q) ||
+      (patient.assignedDoctor && patient.assignedDoctor.toLowerCase().includes(q)) ||
+      (patient.id || '').toLowerCase().includes(q)
     );
   });
 
@@ -72,7 +75,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
               {totalPatients === 1 ? (
                 <span className="px-3 py-1 rounded-full text-xs font-black bg-blue-100 text-blue-800 border border-blue-200 flex items-center gap-1.5 shadow-sm">
                   <UserCheck size={13} className="text-blue-600" />
-                  <span>Single Patient Cohort: {patients[0]?.name}</span>
+                  <span>Single Patient Cohort: {safePatients[0]?.name || 'Patient'}</span>
                 </span>
               ) : (
                 <span className="px-3 py-1 rounded-full text-xs font-black bg-sky-100 text-sky-800 border border-sky-200 flex items-center gap-1.5 shadow-sm">
@@ -83,7 +86,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
             </div>
             <p className="text-xs sm:text-sm text-gray-500 mt-1">
               {totalPatients === 1
-                ? `Real-time 7-day session telemetry computed from completed workout logs for ${patients[0]?.name || 'this patient'}.`
+                ? `Real-time 7-day session telemetry computed from completed workout logs for ${safePatients[0]?.name || 'this patient'}.`
                 : 'Real-time 7-day consistency telemetry, streaks, and completed workout logs across all registered patients.'}
             </p>
           </div>
@@ -125,7 +128,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
               <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Active Cohort</p>
               <p className="text-xl font-bold text-gray-900">{totalPatients} Patient{totalPatients === 1 ? '' : 's'}</p>
               <p className="text-[11px] text-blue-600 font-semibold mt-0.5">
-                {totalPatients === 1 ? (patients[0]?.name || '1 Registered') : `${totalPatients} Total Registered`}
+                {totalPatients === 1 ? (safePatients[0]?.name || '1 Registered') : `${totalPatients} Total Registered`}
               </p>
             </div>
           </div>
@@ -234,8 +237,8 @@ export default function AnalyticsDashboard({ patients = [] }) {
         ) : (
           <div className={`space-y-8 ${totalPatients > 1 && selectedPatientTab === 'all' ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 space-y-0' : ''}`}>
             {filteredEntries.map(({ patient, analytics }) => {
-              const timelineData = analytics.weeklyGraph;
-              const adherence = analytics.consistencyPct;
+              const timelineData = analytics?.weeklyGraph ?? [];
+              const adherence = analytics?.consistencyPct ?? 0;
               const isHigh = adherence >= 80;
               const isModerate = adherence >= 40 && adherence < 80;
               const isSolePatient = totalPatients === 1 || selectedPatientTab === patient.id;
@@ -257,7 +260,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2.5 flex-wrap">
                         <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-sm shadow-sm">
-                          {patient.name.split(' ').map(n => n[0]).join('')}
+                          {(patient.name || 'PT').split(' ').map(n => n[0]).join('')}
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
@@ -283,7 +286,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
                               : 'bg-rose-50 text-rose-700 border-rose-200'
                           }`}>
                           {isHigh ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
-                          <span>{adherence}% Weekly Consistency ({analytics.activeDaysLast7}/7 days)</span>
+                          <span>{adherence}% Weekly Consistency ({analytics?.activeDaysLast7 ?? 0}/7 days)</span>
                         </span>
                       </div>
                     </div>
@@ -292,7 +295,7 @@ export default function AnalyticsDashboard({ patients = [] }) {
                     <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
                       <div className="flex items-center text-orange-600 bg-orange-50 border border-orange-200 px-3 py-1.5 rounded-xl text-xs font-black shadow-sm">
                         <Flame size={15} className="mr-1.5 text-orange-500" />
-                        <span>{analytics.streak} Day Streak</span>
+                        <span>{analytics?.streak ?? 0} Day Streak</span>
                       </div>
                       <span className="text-xs text-gray-500 font-semibold flex items-center gap-1">
                         <Video size={13} className="text-blue-500" />
@@ -313,13 +316,13 @@ export default function AnalyticsDashboard({ patients = [] }) {
                         </h4>
                       </div>
                       <span className="text-[11px] font-bold text-gray-500 bg-gray-100 px-2.5 py-0.5 rounded-full">
-                        {analytics.dateRangeLabel} ({analytics.totalSessions} Total Sessions Logged)
+                        {analytics?.dateRangeLabel || 'Last 7 Days'} ({analytics?.totalSessions ?? 0} Total Sessions Logged)
                       </span>
                     </div>
 
                     {/* Main Responsive Chart */}
                     <div className={`${isSolePatient ? 'h-64 sm:h-72' : 'h-52'} w-full bg-slate-50/50 rounded-2xl p-2 border border-slate-100 relative`}>
-                      {!analytics.hasLogs && (
+                      {!analytics?.hasLogs && (
                         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none">
                           <div className="px-4 py-2 rounded-xl bg-white/95 border border-slate-200 shadow-sm text-center">
                             <p className="text-xs font-extrabold text-slate-700">No sessions logged yet</p>
@@ -390,12 +393,12 @@ export default function AnalyticsDashboard({ patients = [] }) {
                         <span className="w-2 h-2 rounded-full" style={{ backgroundColor: chartColor }}></span>
                         <span>
                           {selectedMetric === 'exercises'
-                            ? `${analytics.totalSessions} total logged sessions (${patient.activeVideos?.length || 0} prescribed routines)`
-                            : `${analytics.activeDaysLast7} active days out of 7 (${adherence}% weekly consistency)`}
+                            ? `${analytics?.totalSessions ?? 0} total logged sessions (${patient.activeVideos?.length || 0} prescribed routines)`
+                            : `${analytics?.activeDaysLast7 ?? 0} active days out of 7 (${adherence}% weekly consistency)`}
                         </span>
                       </div>
                       <span className="font-bold text-sky-600 bg-sky-50 px-2.5 py-0.5 rounded-md border border-sky-200">
-                        Status: {!analytics.hasLogs ? 'Awaiting First Workout Log' : isHigh ? 'Optimal Consistency On-Track' : isModerate ? 'Active Progress' : 'Missed Days Recorded'}
+                        Status: {!analytics?.hasLogs ? 'Awaiting First Workout Log' : isHigh ? 'Optimal Consistency On-Track' : isModerate ? 'Active Progress' : 'Missed Days Recorded'}
                       </span>
                     </div>
                   </div>

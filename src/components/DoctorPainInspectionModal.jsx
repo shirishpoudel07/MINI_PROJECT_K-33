@@ -105,7 +105,9 @@ export default function DoctorPainInspectionModal({
   const patientPropLogs = patient?.painLogs;
   const effectivePainLogs = useMemo(() => {
     const serverLogs =
-      liveServerPainState.patientId === cleanPatientId && Array.isArray(liveServerPainState.logs)
+      Boolean(cleanPatientId) &&
+      liveServerPainState?.patientId === cleanPatientId &&
+      Array.isArray(liveServerPainState?.logs)
         ? liveServerPainState.logs
         : [];
     const baseLogs = Array.isArray(patientPropLogs) ? patientPropLogs : [];

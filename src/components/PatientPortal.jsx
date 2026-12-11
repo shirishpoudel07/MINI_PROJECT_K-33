@@ -99,22 +99,32 @@ export default function PatientPortal({
   isRegisterModalOpen: controlledModalOpen,
   setIsRegisterModalOpen: setControlledModalOpen
 }) {
-  const currentPatient = React.useMemo(
-    () =>
+  const currentPatient = React.useMemo(() => {
+    const base =
       patient ||
-      patients[0] || {
+      (Array.isArray(patients) ? patients.find(Boolean) : null) || {
         id: 'p1',
         name: 'Shirish Poudel',
         condition: 'Upper-Body Shoulder & Elbow Tele-Rehab',
         adherenceScore: 0,
         consistencyStreak: 0,
         exerciseLogs: [],
+        painLogs: [],
+        logs: [],
         progressData: [],
         activeVideos: [],
         messages: [],
-      },
-    [patient, patients]
-  );
+      };
+    return {
+      ...base,
+      exerciseLogs: Array.isArray(base?.exerciseLogs)
+        ? base.exerciseLogs
+        : (Array.isArray(base?.logs) ? base.logs : []),
+      painLogs: Array.isArray(base?.painLogs) ? base.painLogs : [],
+      activeVideos: Array.isArray(base?.activeVideos) ? base.activeVideos : [],
+      messages: Array.isArray(base?.messages) ? base.messages : [],
+    };
+  }, [patient, patients]);
 
   const chatInputRef = useRef(null);
   const notifPopoverRef = useRef(null);
@@ -283,7 +293,9 @@ export default function PatientPortal({
   const fallbackPainLogs = currentPatient?.painLogs;
   const realPainLogs = React.useMemo(() => {
     const serverLogs =
-      fetchedPainState?.patientId === currentPatientId && Array.isArray(fetchedPainState.logs)
+      Boolean(currentPatientId) &&
+      fetchedPainState?.patientId === currentPatientId &&
+      Array.isArray(fetchedPainState?.logs)
         ? fetchedPainState.logs
         : [];
     const baseLogs = Array.isArray(fallbackPainLogs) ? fallbackPainLogs : [];
@@ -472,13 +484,14 @@ export default function PatientPortal({
     () => computePatientAnalytics(currentPatient),
     [currentPatient]
   );
+  const patientAnalyticsLogs = Array.isArray(patientAnalytics?.logs) ? patientAnalytics.logs : [];
 
   // Compute today's completed exercises strictly against prescribed exercises
   const [todayKey] = useState(() => toLocalDateKey());
-  const currentPatientOverrides = localCompletedOverrides[currentPatient.id];
+  const currentPatientOverrides = currentPatient?.id ? localCompletedOverrides[currentPatient.id] : undefined;
   const dailyGoalProgress = React.useMemo(
-    () => computeDailyGoalProgress(exercises, patientAnalytics.logs, currentPatientOverrides, todayKey),
-    [exercises, patientAnalytics.logs, currentPatientOverrides, todayKey]
+    () => computeDailyGoalProgress(exercises, patientAnalyticsLogs, currentPatientOverrides, todayKey),
+    [exercises, patientAnalyticsLogs, currentPatientOverrides, todayKey]
   );
   const {
     completedExerciseIds,
@@ -698,10 +711,10 @@ export default function PatientPortal({
         if (!prev || prev.id !== currentPatient.id) return prev;
         return {
           ...prev,
-          exerciseLogs: recalculated.logs,
-          adherenceScore: recalculated.consistencyPct,
-          consistencyStreak: recalculated.streak,
-          progressData: recalculated.weeklyGraph,
+          exerciseLogs: Array.isArray(recalculated?.logs) ? recalculated.logs : [],
+          adherenceScore: recalculated?.consistencyPct ?? 0,
+          consistencyStreak: recalculated?.streak ?? 0,
+          progressData: Array.isArray(recalculated?.weeklyGraph) ? recalculated.weeklyGraph : [],
           activeVideos: (prev.activeVideos || []).map((v) =>
             v.id === exerciseKey || v.id === sessionData.assignmentId
               ? {
@@ -736,18 +749,21 @@ export default function PatientPortal({
       if (result?.patient && onUpdatePatient) {
         onUpdatePatient((prev) => {
           if (!prev || prev.id !== currentPatient.id) return prev;
+          const serverWorkoutLogs = Array.isArray(result.patient?.exerciseLogs)
+            ? result.patient.exerciseLogs
+            : (Array.isArray(result.patient?.logs) ? result.patient.logs : []);
           const mergedLogs = getStoredWorkoutLogs(currentPatient.id, [
-            ...(result.patient.exerciseLogs || []),
+            ...serverWorkoutLogs,
             ...nextLogs,
           ]);
           const mergedAnalytics = computePatientAnalytics(mergedLogs);
           return {
             ...prev,
             ...result.patient,
-            exerciseLogs: mergedAnalytics.logs,
-            adherenceScore: mergedAnalytics.consistencyPct,
-            consistencyStreak: mergedAnalytics.streak,
-            progressData: mergedAnalytics.weeklyGraph,
+            exerciseLogs: Array.isArray(mergedAnalytics?.logs) ? mergedAnalytics.logs : [],
+            adherenceScore: mergedAnalytics?.consistencyPct ?? 0,
+            consistencyStreak: mergedAnalytics?.streak ?? 0,
+            progressData: Array.isArray(mergedAnalytics?.weeklyGraph) ? mergedAnalytics.weeklyGraph : [],
           };
         });
       }
@@ -1281,11 +1297,11 @@ export default function PatientPortal({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-900 text-[11px] font-bold border border-amber-200">
                       <Flame size={12} className="text-amber-500 fill-amber-500" />
-                      {patientAnalytics.streak}d Streak
+                      {patientAnalytics?.streak ?? 0}d Streak
                     </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-50 text-sky-900 text-[11px] font-bold border border-sky-200">
                       <Activity size={12} className="text-sky-600" />
-                      {patientAnalytics.consistencyPct}% Weekly
+                      {patientAnalytics?.consistencyPct ?? 0}% Weekly
                     </span>
                   </div>
                 </div>
@@ -1295,14 +1311,14 @@ export default function PatientPortal({
               <div className="md:col-span-7 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-bold text-slate-700">
-                    7-Day Activity ({patientAnalytics.dateRangeLabel})
+                    7-Day Activity ({patientAnalytics?.dateRangeLabel || 'Last 7 Days'})
                   </span>
                   <span className="font-semibold text-slate-500">
-                    {patientAnalytics.activeDaysLast7}/7 active days
+                    {patientAnalytics?.activeDaysLast7 ?? 0}/7 active days
                   </span>
                 </div>
                 <div className="h-28 w-full bg-slate-50/70 rounded-xl border border-slate-200/70 p-1.5 relative">
-                  {!patientAnalytics.hasLogs && (
+                  {!patientAnalytics?.hasLogs && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                       <span className="px-3 py-1 rounded-lg bg-white/95 border border-slate-200 shadow-2xs text-[11px] font-bold text-slate-600">
                         No sessions logged yet
@@ -1310,7 +1326,7 @@ export default function PatientPortal({
                     </div>
                   )}
                   <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={patientAnalytics.weeklyGraph} margin={{ top: 6, right: 8, left: -26, bottom: 0 }}>
+                    <AreaChart data={patientAnalytics?.weeklyGraph ?? []} margin={{ top: 6, right: 8, left: -26, bottom: 0 }}>
                       <defs>
                         <linearGradient id="patientRealConsistencyGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#0284c7" stopOpacity={0.3} />

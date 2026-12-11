@@ -69,7 +69,7 @@ export default function AuthLandingPage({
     try {
       const res = await loginPatient({ identifier: query, password: enteredPin });
       if (res?.patient) {
-        onPatientLogin(res.patient.id);
+        onPatientLogin(res.patient.id, res.patient);
         return;
       }
       setPatLoginError('Incorrect Patient ID or PIN.');
