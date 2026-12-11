@@ -288,20 +288,20 @@ export function formatPatientRecord(p) {
         ...(derivedThumb ? { thumbnail: derivedThumb } : {}),
         ...(forceCoreThumb || (isGymOrLegacy && catalogMatch)
           ? {
-              title: catalogMatch.title,
-              videoUrl: catalogMatch.videoUrl,
-              thumbnail: catalogMatch.thumbnail,
-            }
+            title: catalogMatch.title,
+            videoUrl: catalogMatch.videoUrl,
+            thumbnail: catalogMatch.thumbnail,
+          }
           : {}),
         ...(tracker
           ? {
-              detectorKey: tracker,
-              trackerProfile: tracker,
-              trackingMode: tracker,
-              exerciseKey: tracker,
-              trackingPreset: tracker,
-              configId: tracker,
-            }
+            detectorKey: tracker,
+            trackerProfile: tracker,
+            trackingMode: tracker,
+            exerciseKey: tracker,
+            trackingPreset: tracker,
+            configId: tracker,
+          }
           : {}),
       };
     })
