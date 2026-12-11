@@ -26,21 +26,23 @@ function tryConnect(port, host, timeoutMs = 400) {
   });
 }
 
-function canBindPort(port) {
+function canBindPort(port, host = '0.0.0.0') {
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => resolve(false));
     probe.once('listening', () => {
       probe.close(() => resolve(true));
     });
-    probe.listen(port);
+    probe.listen({ port, host, exclusive: true });
   });
 }
 
 async function isPortOpen(port) {
   if (await tryConnect(port, '127.0.0.1')) return true;
   if (await tryConnect(port, '::1')) return true;
-  return !(await canBindPort(port));
+  if (!(await canBindPort(port, '0.0.0.0'))) return true;
+  if (!(await canBindPort(port, '::'))) return true;
+  return false;
 }
 
 async function waitForPort(port, maxWaitMs = 5000) {

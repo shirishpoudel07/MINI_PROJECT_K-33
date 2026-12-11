@@ -210,3 +210,16 @@ server.on('error', (err) => {
 server.listen(PORT, () => {
   console.log(`🚀 VirtuHeal API Server is running on http://localhost:${PORT}`);
 });
+
+function gracefulShutdown() {
+  try {
+    io.close();
+  } catch {}
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 500).unref();
+}
+
+process.on('SIGINT', gracefulShutdown);
+process.on('SIGTERM', gracefulShutdown);
