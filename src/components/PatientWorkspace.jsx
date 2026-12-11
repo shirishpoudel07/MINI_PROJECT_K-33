@@ -370,6 +370,7 @@ export default function PatientWorkspace({
                 videoLibrary={videoLibrary}
                 currentDoctor={currentDoctor}
                 onAssignVideo={onAssignVideo}
+                onSendMessage={onSendMessage}
                 onToggleCollapse={() => setWorkspaceMode('chat')}
                 isExpanded={workspaceMode === 'plan'}
                 onToggleExpand={() => setWorkspaceMode(prev => prev === 'plan' ? 'split' : 'plan')}

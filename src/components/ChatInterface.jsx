@@ -131,7 +131,7 @@ export default function ChatInterface({
       const video = m.videoUrl || '';
 
       const isDuplicate = result.some(prev => {
-        if (m.id && prev.id && m.id === prev.id) return true;
+        if (m.id && prev.id) return m.id === prev.id;
         const prevText = (prev.text || prev.message_text || '').trim();
         const prevSender = prev.sender || prev.sender_id || '';
         const prevVideo = prev.videoUrl || '';
@@ -191,7 +191,7 @@ export default function ChatInterface({
 
         setLiveMessagesByPatient(prev => {
           const list = prev[patient.id] || [];
-          if (list.some(m => m.id === newMsg.id || ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText))) return prev;
+          if (list.some(m => (m.id && newMsg.id ? m.id === newMsg.id : ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText)))) return prev;
           return {
             ...prev,
             [patient.id]: [...list, newMsg]
@@ -201,7 +201,7 @@ export default function ChatInterface({
         if (onUpdatePatient) {
           onUpdatePatient(p => {
             if (p.id !== patient.id) return p;
-            if (p.messages?.some(m => m.id === newMsg.id || ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText))) return p;
+            if (p.messages?.some(m => (m.id && newMsg.id ? m.id === newMsg.id : ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText)))) return p;
             return {
               ...p,
               messages: [...(p.messages || []), newMsg]

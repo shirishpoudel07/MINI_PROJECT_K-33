@@ -263,7 +263,7 @@ export default function PatientPortal({
       const video = m.videoUrl || '';
 
       const isDuplicate = result.some(prev => {
-        if (m.id && prev.id && m.id === prev.id) return true;
+        if (m.id && prev.id) return m.id === prev.id;
         const prevText = (prev.text || prev.message_text || '').trim();
         const prevSender = prev.sender || prev.sender_id || '';
         const prevVideo = prev.videoUrl || '';
@@ -521,7 +521,7 @@ export default function PatientPortal({
 
       setLiveMessagesByPatient((prev) => {
         const patientLive = prev[currentPatient.id] || [];
-        if (patientLive.some((m) => m.id === newMsg.id || ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText))) return prev;
+        if (patientLive.some((m) => (m.id && newMsg.id ? m.id === newMsg.id : ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText)))) return prev;
         return {
           ...prev,
           [currentPatient.id]: [...patientLive, newMsg]
@@ -532,7 +532,7 @@ export default function PatientPortal({
       if (onUpdatePatient) {
         onUpdatePatient((prev) => {
           if (!prev || prev.id !== currentPatient.id) return prev;
-          if (prev.messages?.some((m) => m.id === newMsg.id || ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText))) return prev;
+          if (prev.messages?.some((m) => (m.id && newMsg.id ? m.id === newMsg.id : ((m.sender || m.sender_id) === newSender && (m.text || m.message_text || '').trim() === newText)))) return prev;
           return {
             ...prev,
             messages: [...(prev.messages || []), newMsg]

@@ -440,7 +440,7 @@ function App() {
           const existing = p.messages || [];
           // Deduplicate by ID or identical content/sender/attachment
           const isDuplicate = existing.some(m => {
-            if (m.id && message.id && m.id === message.id) return true;
+            if (m.id && message.id) return m.id === message.id;
             const mText = (m.text || m.message_text || '').trim();
             const mSender = m.sender || m.sender_id || '';
             const mVideo = m.videoUrl || '';
@@ -740,16 +740,23 @@ function App() {
     });
   }, []);
 
-  const handleSendMessage = async (patientId, text, videoUrl = null, thumbnail = null, title = null, customId = null) => {
+  const handleSendMessage = async (patientId, text, videoUrl = null, thumbnail = null, title = null, customId = null, options = {}) => {
     const messageId = customId || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const optimisticMessage = {
       id: messageId,
       patientId,
       sender: 'doctor',
+      sender_id: 'doctor',
+      receiver_id: patientId,
       text,
+      message_text: text,
       videoUrl,
       thumbnail,
       title,
+      ...(options?.isPlan ? { isPlan: true } : {}),
+      ...(options?.sets ? { sets: options.sets } : {}),
+      ...(options?.reps ? { reps: options.reps } : {}),
+      ...(options?.notes ? { notes: options.notes } : {}),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
@@ -768,13 +775,27 @@ function App() {
 
     // Persist to backend
     try {
-      const serverMessage = await sendMessage(patientId, { id: messageId, text, videoUrl, thumbnail, title });
+      const serverMessage = await sendMessage(patientId, {
+        id: messageId,
+        text,
+        videoUrl,
+        thumbnail,
+        title,
+        ...(options?.allowDuplicate ? { allowDuplicate: true } : {}),
+      });
       if (serverMessage?.id) {
+        const mergedServerMsg = {
+          ...serverMessage,
+          ...(options?.isPlan ? { isPlan: true } : {}),
+          ...(options?.sets ? { sets: options.sets } : {}),
+          ...(options?.reps ? { reps: options.reps } : {}),
+          ...(options?.notes ? { notes: options.notes } : {}),
+        };
         setPatients(prevPatients => prevPatients.map(patient => {
           if (patient.id === patientId) {
             return {
               ...patient,
-              messages: (patient.messages || []).map(m => m.id === messageId ? serverMessage : m)
+              messages: (patient.messages || []).map(m => m.id === messageId ? mergedServerMsg : m)
             };
           }
           return patient;
@@ -812,26 +833,8 @@ function App() {
       dateAssigned: todayDate
     };
 
-    const prescriptionText = `📋 Prescribed Exercise Plan: "${videoObj.title}" (${sets} sets × ${reps} reps).\nPrescribed Instruction: ${notes}`;
-
-    const optimisticChatMessage = {
-      id: `msg-${Date.now()}`,
-      sender: 'doctor',
-      sender_id: 'doctor',
-      receiver_id: patientId,
-      text: prescriptionText,
-      message_text: prescriptionText,
-      videoUrl: videoObj.videoUrl,
-      thumbnail: videoObj.thumbnail,
-      title: videoObj.title,
-      sets,
-      reps,
-      notes,
-      isPlan: true,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
     // Optimistic update & strict per-patient persistence (`exercises_<patientId>`) with strict dedup
+    // Note: Do NOT auto-send to chat on individual add; chat + notification are dispatched together when doctor completes/notifies the plan.
     setPatients(prevPatients => {
       const updated = prevPatients.map(patient => {
         if (patient.id === patientId) {
@@ -842,13 +845,9 @@ function App() {
           const nextVideos = normalizeAssignedExercises([optimisticActiveVideo, ...existing], []);
           saveStoredPatientExercises(patientId, nextVideos);
 
-          const existingMsgs = patient.messages || [];
-          const hasOptimisticMsg = existingMsgs.some(m => m.id === optimisticChatMessage.id);
-
           return {
             ...patient,
             activeVideos: nextVideos,
-            messages: hasOptimisticMsg ? existingMsgs : [...existingMsgs, optimisticChatMessage],
           };
         }
         return patient;
@@ -873,7 +872,8 @@ function App() {
         category: videoObj.category,
         sets,
         reps,
-        notes
+        notes,
+        notifyInChat: false,
       });
       if (result?.assignment) {
         const mergedAssignment = {
@@ -895,16 +895,10 @@ function App() {
                 ),
                 []
               );
-              const nextMessages = result.message
-                ? (patient.messages || []).map(m =>
-                    m.id === optimisticChatMessage.id ? { ...result.message, sets, reps, notes, isPlan: true } : m
-                  )
-                : (patient.messages || []);
 
               return {
                 ...patient,
                 activeVideos: nextVideos,
-                messages: nextMessages,
               };
             }
             return patient;

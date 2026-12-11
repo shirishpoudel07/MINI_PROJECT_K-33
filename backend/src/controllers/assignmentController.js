@@ -191,28 +191,32 @@ export const assignVideoToPatient = async (req, res) => {
       ...(youtubeId ? { youtubeId } : {}),
     };
 
-    const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const readableTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const notifyInChat = req.body?.notifyInChat === true;
+    let message = null;
+    if (notifyInChat) {
+      const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const readableTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-    const prescriptionText = resolvedNotes
-      ? `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your recovery routine. Instruction: ${resolvedNotes}`
-      : `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your active recovery routine.`;
+      const prescriptionText = resolvedNotes
+        ? `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your recovery routine. Instruction: ${resolvedNotes}`
+        : `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your active recovery routine.`;
 
-    const message = await prisma.message.create({
-      data: {
-        id: messageId,
-        patientId,
-        sender: 'doctor',
-        sender_id: 'doctor',
-        receiver_id: patientId,
-        text: prescriptionText,
-        message_text: prescriptionText,
-        videoUrl: resolvedUrl,
-        thumbnail: resolvedThumbnail,
-        title: resolvedTitle,
-        timestamp: readableTime,
-      },
-    });
+      message = await prisma.message.create({
+        data: {
+          id: messageId,
+          patientId,
+          sender: 'doctor',
+          sender_id: 'doctor',
+          receiver_id: patientId,
+          text: prescriptionText,
+          message_text: prescriptionText,
+          videoUrl: resolvedUrl,
+          thumbnail: resolvedThumbnail,
+          title: resolvedTitle,
+          timestamp: readableTime,
+        },
+      });
+    }
 
     const io = req.app.get('io');
     if (io) {
@@ -312,24 +316,27 @@ export const assignVideoToPatient = async (req, res) => {
           };
           patient.activeVideos.unshift(assignment);
 
-          const prescriptionText = resolvedNotes
-            ? `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your recovery routine. Instruction: ${resolvedNotes}`
-            : `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your active recovery routine.`;
-          const message = {
-            id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            patientId,
-            sender: 'doctor',
-            sender_id: 'doctor',
-            receiver_id: patientId,
-            text: prescriptionText,
-            message_text: prescriptionText,
-            videoUrl: resolvedUrl,
-            thumbnail: resolvedThumbnail,
-            title: resolvedTitle,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            createdAt: new Date().toISOString(),
-          };
-          patient.messages = [...(patient.messages || []), message];
+          let message = null;
+          if (req.body?.notifyInChat === true) {
+            const prescriptionText = resolvedNotes
+              ? `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your recovery routine. Instruction: ${resolvedNotes}`
+              : `I've assigned "${resolvedTitle}" (${resolvedSets} sets × ${resolvedReps} reps) to your active recovery routine.`;
+            message = {
+              id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              patientId,
+              sender: 'doctor',
+              sender_id: 'doctor',
+              receiver_id: patientId,
+              text: prescriptionText,
+              message_text: prescriptionText,
+              videoUrl: resolvedUrl,
+              thumbnail: resolvedThumbnail,
+              title: resolvedTitle,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              createdAt: new Date().toISOString(),
+            };
+            patient.messages = [...(patient.messages || []), message];
+          }
           return { status: 201, assignment, duplicatePrevented: false, message, patientName: patient.name };
         });
         const io = req.app.get('io');

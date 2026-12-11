@@ -131,18 +131,20 @@ export const sendMessage = async (req, res) => {
       return res.status(200).json(existingById);
     }
 
-    // Deduplication guard 2: Check by content, sender, and recency (within 4 seconds)
-    const existingContent = await prisma.message.findFirst({
-      where: {
-        patientId,
-        sender,
-        text: trimmedText,
-        videoUrl: videoUrl || null,
-        createdAt: { gte: new Date(Date.now() - 4000) }
+    // Deduplication guard 2: Check by content, sender, and recency (within 4 seconds) unless explicitly allowed (e.g. re-notifying plan)
+    if (!req.body?.allowDuplicate) {
+      const existingContent = await prisma.message.findFirst({
+        where: {
+          patientId,
+          sender,
+          text: trimmedText,
+          videoUrl: videoUrl || null,
+          createdAt: { gte: new Date(Date.now() - 4000) }
+        }
+      });
+      if (existingContent) {
+        return res.status(200).json(existingContent);
       }
-    });
-    if (existingContent) {
-      return res.status(200).json(existingContent);
     }
 
     const message = await prisma.message.create({
