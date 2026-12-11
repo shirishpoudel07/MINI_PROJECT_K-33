@@ -400,7 +400,7 @@ export default function HospitalAdminPortal({
         try {
           window.sessionStorage.removeItem(STORAGE_UNLOCK_KEY);
           window.sessionStorage.removeItem(STORAGE_PASSCODE_KEY);
-        } catch {}
+        } catch { }
         setIsUnlocked(false);
         setBannerError(err.message || 'Hospital Admin passcode required.');
       } else if (isServerUnavailableError(err)) {
@@ -428,7 +428,7 @@ export default function HospitalAdminPortal({
           try {
             window.sessionStorage.removeItem(STORAGE_UNLOCK_KEY);
             window.sessionStorage.removeItem(STORAGE_PASSCODE_KEY);
-          } catch {}
+          } catch { }
           setIsUnlocked(false);
         } else if (isServerUnavailableError(err)) {
           setSyncStatusNote('Synced with live workspace store (backend database offline)');
@@ -476,7 +476,7 @@ export default function HospitalAdminPortal({
     try {
       window.sessionStorage.setItem(STORAGE_UNLOCK_KEY, 'true');
       window.sessionStorage.setItem(STORAGE_PASSCODE_KEY, code);
-    } catch {}
+    } catch { }
     setIsUnlocked(true);
     setPasscodeInput('');
   };
@@ -485,7 +485,7 @@ export default function HospitalAdminPortal({
     try {
       window.sessionStorage.removeItem(STORAGE_UNLOCK_KEY);
       window.sessionStorage.removeItem(STORAGE_PASSCODE_KEY);
-    } catch {}
+    } catch { }
     setIsUnlocked(false);
     setPasscodeInput('');
     if (onExitToLanding) onExitToLanding();
@@ -1117,9 +1117,9 @@ export default function HospitalAdminPortal({
         normalizedDoctors.length === 0
           ? 'All Active Doctors'
           : doctors
-              .filter((d) => normalizedDoctors.includes(d.id))
-              .map((d) => d.shortName || d.name)
-              .join(', ');
+            .filter((d) => normalizedDoctors.includes(d.id))
+            .map((d) => d.shortName || d.name)
+            .join(', ');
       showToast(`Allocated "${normalized.title}" (${opt?.shortTitle || chosenTracker}) to ${docSummary}.`);
     } catch (err) {
       setBannerError(err.message || 'Failed to allocate clinical YouTube video.');
@@ -1283,9 +1283,9 @@ export default function HospitalAdminPortal({
         finalAlloc.length === 0
           ? 'All Active Doctors'
           : doctors
-              .filter((d) => finalAlloc.includes(d.id))
-              .map((d) => d.shortName || d.name)
-              .join(', ');
+            .filter((d) => finalAlloc.includes(d.id))
+            .map((d) => d.shortName || d.name)
+            .join(', ');
       showToast(`Updated doctor allocation for "${vid.title}" → ${label}.`);
     } catch (err) {
       setBannerError(err.message || 'Failed to update doctor video allocation.');
@@ -1363,11 +1363,10 @@ export default function HospitalAdminPortal({
             <button
               type="button"
               onClick={() => setActiveTab('doctors')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                activeTab === 'doctors'
-                  ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'doctors'
+                ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <Stethoscope size={14} />
               <span>Doctors</span>
@@ -1376,11 +1375,10 @@ export default function HospitalAdminPortal({
             <button
               type="button"
               onClick={() => setActiveTab('patients')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                activeTab === 'patients'
-                  ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'patients'
+                ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <Users size={14} />
               <span>Patients &amp; Allotment</span>
@@ -1389,11 +1387,10 @@ export default function HospitalAdminPortal({
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                activeTab === 'library'
-                  ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'library'
+                ? 'bg-white text-sky-700 shadow-sm border border-sky-200/70'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <Film size={14} />
               <span>Clinical Video &amp; YouTube Manager</span>
@@ -1509,11 +1506,10 @@ export default function HospitalAdminPortal({
               <div className="flex items-baseline gap-2 mt-1">
                 <span className="text-2xl font-black text-slate-900">{kpis.unassignedPatients}</span>
                 <span
-                  className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${
-                    kpis.unassignedPatients > 0
-                      ? 'text-amber-700 bg-amber-50 border-amber-200'
-                      : 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                  }`}
+                  className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${kpis.unassignedPatients > 0
+                    ? 'text-amber-700 bg-amber-50 border-amber-200'
+                    : 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                    }`}
                 >
                   {kpis.unassignedPatients > 0 ? 'Needs triage' : 'All assigned'}
                 </span>
@@ -1692,11 +1688,10 @@ export default function HospitalAdminPortal({
                             </td>
                             <td className="px-4 py-3.5">
                               <span
-                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  doc.status === 'suspended'
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                }`}
+                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${doc.status === 'suspended'
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  }`}
                               >
                                 {doc.status}
                               </span>
@@ -1720,11 +1715,10 @@ export default function HospitalAdminPortal({
                               <button
                                 type="button"
                                 onClick={() => handleToggleDoctorStatus(doc)}
-                                className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
-                                  doc.status === 'suspended'
-                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                                }`}
+                                className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${doc.status === 'suspended'
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                                  }`}
                               >
                                 {doc.status === 'suspended' ? 'Activate' : 'Suspend'}
                               </button>
@@ -1839,11 +1833,10 @@ export default function HospitalAdminPortal({
                       key={mode}
                       type="button"
                       onClick={() => setPatientFilter(mode)}
-                      className={`px-3 py-1 rounded-xl text-xs font-bold capitalize cursor-pointer border ${
-                        patientFilter === mode
-                          ? 'bg-sky-600 text-white border-sky-600'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      className={`px-3 py-1 rounded-xl text-xs font-bold capitalize cursor-pointer border ${patientFilter === mode
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
                     >
                       {mode}
                     </button>
@@ -1911,11 +1904,10 @@ export default function HospitalAdminPortal({
                             </td>
                             <td className="px-4 py-3.5">
                               <span
-                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  pat.status === 'deactivated'
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                }`}
+                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${pat.status === 'deactivated'
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  }`}
                               >
                                 {pat.status || 'active'}
                               </span>
@@ -1989,11 +1981,10 @@ export default function HospitalAdminPortal({
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <span
-                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
-                      ENV_YOUTUBE_API_KEY
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border-amber-200'
-                    }`}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${ENV_YOUTUBE_API_KEY
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
                   >
                     {ENV_YOUTUBE_API_KEY ? 'YouTube API Key Ready' : 'API Key Not Set'}
                   </span>
@@ -2051,11 +2042,10 @@ export default function HospitalAdminPortal({
                   <button
                     type="button"
                     onClick={() => setYtAllocatedDoctorIds([])}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                      ytAllocatedDoctorIds.length === 0
-                        ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${ytAllocatedDoctorIds.length === 0
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
                   >
                     All Active Doctors
                   </button>
@@ -2068,11 +2058,10 @@ export default function HospitalAdminPortal({
                         onClick={() =>
                           setYtAllocatedDoctorIds((prev) => toggleDoctorIdInList(prev, doc.id))
                         }
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                          selected
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50'
-                        }`}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${selected
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50'
+                          }`}
                       >
                         {doc.shortName || doc.name}
                       </button>
@@ -2184,11 +2173,10 @@ export default function HospitalAdminPortal({
                                       [inlinePreviewYt.youtubeId]: [],
                                     }))
                                   }
-                                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
-                                    currentDocAlloc.length === 0
-                                      ? 'bg-sky-600 text-white border-sky-600'
-                                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                                  }`}
+                                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${currentDocAlloc.length === 0
+                                    ? 'bg-sky-600 text-white border-sky-600'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                                    }`}
                                 >
                                   All Active Doctors
                                 </button>
@@ -2204,11 +2192,10 @@ export default function HospitalAdminPortal({
                                           [inlinePreviewYt.youtubeId]: toggleDoctorIdInList(currentDocAlloc, doc.id),
                                         }))
                                       }
-                                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
-                                        checked
-                                          ? 'bg-blue-600 text-white border-blue-600'
-                                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                                      }`}
+                                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${checked
+                                        ? 'bg-blue-600 text-white border-blue-600'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                                        }`}
                                     >
                                       {doc.shortName || doc.name}
                                     </button>
@@ -2255,161 +2242,158 @@ export default function HospitalAdminPortal({
                     </button>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-                  {ytResults.map((yt) => {
-                    const selectedTracker = ytResultTrackers[yt.youtubeId] || '';
-                    const selectedDocs =
-                      ytResultDoctors[yt.youtubeId] !== undefined
-                        ? ytResultDoctors[yt.youtubeId]
-                        : ytAllocatedDoctorIds;
-                    const isPreviewed = previewedYoutubeIds.has(yt.youtubeId);
-                    const isInlineOpen = inlinePreviewYt?.youtubeId === yt.youtubeId;
-                    const isBusyAdd = ytImportingId === yt.youtubeId;
-                    return (
-                      <div
-                        key={yt.youtubeId}
-                        className={`rounded-xl border bg-white overflow-hidden flex flex-col justify-between shadow-sm transition-all ${
-                          isInlineOpen ? 'border-sky-500 ring-2 ring-sky-400/30' : 'border-slate-200'
-                        }`}
-                      >
-                        <div>
-                          <div
-                            onClick={() => handleOpenInlineYouTubePreview(yt)}
-                            className="relative aspect-video bg-slate-900 overflow-hidden cursor-pointer group"
-                            title="Preview clip in inline player before adding"
-                          >
-                            <img
-                              src={yt.thumbnail}
-                              alt={yt.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <div className="absolute inset-0 bg-slate-950/35 group-hover:bg-slate-950/15 flex items-center justify-center transition-colors">
-                              <div className="w-9 h-9 rounded-full bg-white/95 text-sky-700 flex items-center justify-center shadow-lg">
-                                <Play size={15} className="ml-0.5 fill-current" />
+                    {ytResults.map((yt) => {
+                      const selectedTracker = ytResultTrackers[yt.youtubeId] || '';
+                      const selectedDocs =
+                        ytResultDoctors[yt.youtubeId] !== undefined
+                          ? ytResultDoctors[yt.youtubeId]
+                          : ytAllocatedDoctorIds;
+                      const isPreviewed = previewedYoutubeIds.has(yt.youtubeId);
+                      const isInlineOpen = inlinePreviewYt?.youtubeId === yt.youtubeId;
+                      const isBusyAdd = ytImportingId === yt.youtubeId;
+                      return (
+                        <div
+                          key={yt.youtubeId}
+                          className={`rounded-xl border bg-white overflow-hidden flex flex-col justify-between shadow-sm transition-all ${isInlineOpen ? 'border-sky-500 ring-2 ring-sky-400/30' : 'border-slate-200'
+                            }`}
+                        >
+                          <div>
+                            <div
+                              onClick={() => handleOpenInlineYouTubePreview(yt)}
+                              className="relative aspect-video bg-slate-900 overflow-hidden cursor-pointer group"
+                              title="Preview clip in inline player before adding"
+                            >
+                              <img
+                                src={yt.thumbnail}
+                                alt={yt.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              />
+                              <div className="absolute inset-0 bg-slate-950/35 group-hover:bg-slate-950/15 flex items-center justify-center transition-colors">
+                                <div className="w-9 h-9 rounded-full bg-white/95 text-sky-700 flex items-center justify-center shadow-lg">
+                                  <Play size={15} className="ml-0.5 fill-current" />
+                                </div>
                               </div>
-                            </div>
-                            {isPreviewed && (
-                              <span className="absolute top-1.5 left-1.5 bg-emerald-600/95 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
-                                Previewed
+                              {isPreviewed && (
+                                <span className="absolute top-1.5 left-1.5 bg-emerald-600/95 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
+                                  Previewed
+                                </span>
+                              )}
+                              <span className="absolute bottom-1.5 right-1.5 bg-black/80 text-white text-[9px] font-mono font-bold px-1.5 py-0.5 rounded">
+                                {yt.youtubeId}
                               </span>
-                            )}
-                            <span className="absolute bottom-1.5 right-1.5 bg-black/80 text-white text-[9px] font-mono font-bold px-1.5 py-0.5 rounded">
-                              {yt.youtubeId}
-                            </span>
-                          </div>
-                          <div className="p-3 space-y-2">
-                            <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
-                              {yt.title}
-                            </h3>
-                            <p className="text-[10px] text-slate-500 font-semibold truncate">
-                              {yt.channelTitle}
-                            </p>
-
-                            <div>
-                              <label className="block text-[10px] font-extrabold text-sky-900 uppercase mb-1">
-                                Movement Detector *
-                              </label>
-                              <select
-                                value={selectedTracker}
-                                onChange={(e) =>
-                                  setYtResultTrackers((prev) => ({
-                                    ...prev,
-                                    [yt.youtubeId]: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold outline-none focus:border-sky-500"
-                              >
-                                <option value="">— Select 1 of 4 detectorKey modes —</option>
-                                {TRACKER_PROFILE_OPTIONS.map((opt) => (
-                                  <option key={opt.id} value={opt.id}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
                             </div>
+                            <div className="p-3 space-y-2">
+                              <h3 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
+                                {yt.title}
+                              </h3>
+                              <p className="text-[10px] text-slate-500 font-semibold truncate">
+                                {yt.channelTitle}
+                              </p>
 
-                            <div>
-                              <label className="block text-[10px] font-extrabold text-slate-600 uppercase mb-1">
-                                Allocate To
-                              </label>
-                              <div className="flex flex-wrap gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setYtResultDoctors((prev) => ({
+                              <div>
+                                <label className="block text-[10px] font-extrabold text-sky-900 uppercase mb-1">
+                                  Movement Detector *
+                                </label>
+                                <select
+                                  value={selectedTracker}
+                                  onChange={(e) =>
+                                    setYtResultTrackers((prev) => ({
                                       ...prev,
-                                      [yt.youtubeId]: [],
+                                      [yt.youtubeId]: e.target.value,
                                     }))
                                   }
-                                  className={`px-2 py-0.5 rounded-full text-[9px] font-bold border cursor-pointer ${
-                                    selectedDocs.length === 0
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold outline-none focus:border-sky-500"
+                                >
+                                  <option value="">— Select 1 of 4 detectorKey modes —</option>
+                                  {TRACKER_PROFILE_OPTIONS.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[10px] font-extrabold text-slate-600 uppercase mb-1">
+                                  Allocate To
+                                </label>
+                                <div className="flex flex-wrap gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setYtResultDoctors((prev) => ({
+                                        ...prev,
+                                        [yt.youtubeId]: [],
+                                      }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-full text-[9px] font-bold border cursor-pointer ${selectedDocs.length === 0
                                       ? 'bg-sky-600 text-white border-sky-600'
                                       : 'bg-slate-50 text-slate-600 border-slate-200'
-                                  }`}
-                                >
-                                  All Doctors
-                                </button>
-                                {activeDoctorsList.map((doc) => {
-                                  const isDocSelected = selectedDocs.includes(doc.id);
-                                  return (
-                                    <button
-                                      key={doc.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setYtResultDoctors((prev) => ({
-                                          ...prev,
-                                          [yt.youtubeId]: toggleDoctorIdInList(selectedDocs, doc.id),
-                                        }))
-                                      }
-                                      className={`px-2 py-0.5 rounded-full text-[9px] font-bold border cursor-pointer ${
-                                        isDocSelected
+                                      }`}
+                                  >
+                                    All Doctors
+                                  </button>
+                                  {activeDoctorsList.map((doc) => {
+                                    const isDocSelected = selectedDocs.includes(doc.id);
+                                    return (
+                                      <button
+                                        key={doc.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setYtResultDoctors((prev) => ({
+                                            ...prev,
+                                            [yt.youtubeId]: toggleDoctorIdInList(selectedDocs, doc.id),
+                                          }))
+                                        }
+                                        className={`px-2 py-0.5 rounded-full text-[9px] font-bold border cursor-pointer ${isDocSelected
                                           ? 'bg-blue-600 text-white border-blue-600'
                                           : 'bg-slate-50 text-slate-600 border-slate-200'
-                                      }`}
-                                    >
-                                      {doc.shortName || doc.name}
-                                    </button>
-                                  );
-                                })}
+                                          }`}
+                                      >
+                                        {doc.shortName || doc.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="px-3 pb-3 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenInlineYouTubePreview(yt)}
-                            className="py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                            title="Preview video inline before allocating"
-                          >
-                            <Play size={11} />
-                            <span>{isPreviewed ? 'Previewed' : 'Preview'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(ytImportingId)}
-                            onClick={() => {
-                              if (!isPreviewed || !selectedTracker) {
-                                handleOpenInlineYouTubePreview(yt);
-                                if (!selectedTracker) {
-                                  showToast('Select a movement detector & preview inline before allocating.');
+                          <div className="px-3 pb-3 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInlineYouTubePreview(yt)}
+                              className="py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                              title="Preview video inline before allocating"
+                            >
+                              <Play size={11} />
+                              <span>{isPreviewed ? 'Previewed' : 'Preview'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(ytImportingId)}
+                              onClick={() => {
+                                if (!isPreviewed || !selectedTracker) {
+                                  handleOpenInlineYouTubePreview(yt);
+                                  if (!selectedTracker) {
+                                    showToast('Select a movement detector & preview inline before allocating.');
+                                  }
+                                } else {
+                                  handleImportYouTubeResult(yt);
                                 }
-                              } else {
-                                handleImportYouTubeResult(yt);
-                              }
-                            }}
-                            className="flex-1 py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-extrabold disabled:opacity-45 cursor-pointer"
-                          >
-                            {isBusyAdd
-                              ? 'Allocating...'
-                              : !isPreviewed
-                                ? 'Preview & Allocate'
-                                : 'Allocate to Doctor(s)'}
-                          </button>
+                              }}
+                              className="flex-1 py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-extrabold disabled:opacity-45 cursor-pointer"
+                            >
+                              {isBusyAdd
+                                ? 'Allocating...'
+                                : !isPreviewed
+                                  ? 'Preview & Allocate'
+                                  : 'Allocate to Doctor(s)'}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2472,11 +2456,10 @@ export default function HospitalAdminPortal({
                       <button
                         type="button"
                         onClick={() => setNewVideo((p) => ({ ...p, sourceType: 'embed' }))}
-                        className={`py-1.5 rounded-xl font-bold flex items-center justify-center gap-1 border cursor-pointer ${
-                          newVideo.sourceType === 'embed'
-                            ? 'bg-sky-600 text-white border-sky-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
+                        className={`py-1.5 rounded-xl font-bold flex items-center justify-center gap-1 border cursor-pointer ${newVideo.sourceType === 'embed'
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
                       >
                         <Link2 size={12} />
                         <span>YouTube / Embed URL</span>
@@ -2484,11 +2467,10 @@ export default function HospitalAdminPortal({
                       <button
                         type="button"
                         onClick={() => setNewVideo((p) => ({ ...p, sourceType: 'mp4' }))}
-                        className={`py-1.5 rounded-xl font-bold flex items-center justify-center gap-1 border cursor-pointer ${
-                          newVideo.sourceType === 'mp4'
-                            ? 'bg-sky-600 text-white border-sky-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
+                        className={`py-1.5 rounded-xl font-bold flex items-center justify-center gap-1 border cursor-pointer ${newVideo.sourceType === 'mp4'
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
                       >
                         <Upload size={12} />
                         <span>Upload MP4</span>
@@ -2609,11 +2591,10 @@ export default function HospitalAdminPortal({
                       <button
                         type="button"
                         onClick={() => setNewVideo((p) => ({ ...p, allocatedDoctorIds: [] }))}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
-                          !newVideo.allocatedDoctorIds?.length
-                            ? 'bg-sky-600 text-white border-sky-600'
-                            : 'bg-slate-50 text-slate-700 border-slate-200'
-                        }`}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${!newVideo.allocatedDoctorIds?.length
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
                       >
                         All Active Doctors
                       </button>
@@ -2629,11 +2610,10 @@ export default function HospitalAdminPortal({
                                 allocatedDoctorIds: toggleDoctorIdInList(p.allocatedDoctorIds, doc.id),
                               }))
                             }
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
-                              checked
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-slate-50 text-slate-700 border-slate-200'
-                            }`}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${checked
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
                           >
                             {doc.shortName || doc.name}
                           </button>
@@ -2796,11 +2776,10 @@ export default function HospitalAdminPortal({
                                     {vid.title}
                                   </h3>
                                   <span
-                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                      vid.isActive !== false
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                                    }`}
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${vid.isActive !== false
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                      }`}
                                   >
                                     {vid.isActive !== false ? 'Active' : 'Inactive'}
                                   </span>
@@ -2824,9 +2803,9 @@ export default function HospitalAdminPortal({
                                     {!vid.allocatedDoctorIds?.length
                                       ? 'All Active Doctors'
                                       : doctors
-                                          .filter((d) => vid.allocatedDoctorIds.includes(d.id))
-                                          .map((d) => d.shortName || d.name)
-                                          .join(', ') || 'No doctors selected'}
+                                        .filter((d) => vid.allocatedDoctorIds.includes(d.id))
+                                        .map((d) => d.shortName || d.name)
+                                        .join(', ') || 'No doctors selected'}
                                   </span>
                                 </p>
                               </div>
@@ -2865,11 +2844,10 @@ export default function HospitalAdminPortal({
                               <button
                                 type="button"
                                 onClick={() => handleToggleVideoActive(vid)}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                                  vid.isActive !== false
-                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                }`}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${vid.isActive !== false
+                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  }`}
                               >
                                 {vid.isActive !== false ? 'Hide in Doctor' : 'Show in Doctor'}
                               </button>
@@ -3314,11 +3292,10 @@ export default function HospitalAdminPortal({
                   <button
                     type="button"
                     onClick={() => setEditingVideo((p) => ({ ...p, allocatedDoctorIds: [] }))}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
-                      !editingVideo.allocatedDoctorIds?.length
-                        ? 'bg-sky-600 text-white border-sky-600'
-                        : 'bg-slate-50 text-slate-700 border-slate-200'
-                    }`}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${!editingVideo.allocatedDoctorIds?.length
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
                   >
                     All Active Doctors
                   </button>
@@ -3334,11 +3311,10 @@ export default function HospitalAdminPortal({
                             allocatedDoctorIds: toggleDoctorIdInList(p.allocatedDoctorIds, doc.id),
                           }))
                         }
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
-                          checked
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-slate-50 text-slate-700 border-slate-200'
-                        }`}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${checked
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
                       >
                         {doc.shortName || doc.name}
                       </button>
@@ -3416,13 +3392,12 @@ export default function HospitalAdminPortal({
                   return (
                     <div
                       key={vid.id}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                        isCore
-                          ? 'bg-sky-50/40 border-sky-200/80'
-                          : isAssigned
-                            ? 'bg-white border-sky-300 shadow-sm'
-                            : 'bg-slate-50/70 border-slate-200 opacity-80'
-                      }`}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${isCore
+                        ? 'bg-sky-50/40 border-sky-200/80'
+                        : isAssigned
+                          ? 'bg-white border-sky-300 shadow-sm'
+                          : 'bg-slate-50/70 border-slate-200 opacity-80'
+                        }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <img
@@ -3446,11 +3421,10 @@ export default function HospitalAdminPortal({
                         <button
                           type="button"
                           onClick={() => handleToggleVideoForDoctor(vid, allocateModalForDoctor.id)}
-                          className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] shrink-0 cursor-pointer ${
-                            isAssigned
-                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                              : 'bg-white hover:bg-sky-50 text-sky-800 border border-sky-200'
-                          }`}
+                          className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] shrink-0 cursor-pointer ${isAssigned
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-white hover:bg-sky-50 text-sky-800 border border-sky-200'
+                            }`}
                         >
                           {isAssigned ? 'Allocated ✓' : 'Allocate'}
                         </button>
@@ -3494,11 +3468,10 @@ export default function HospitalAdminPortal({
               <button
                 type="button"
                 onClick={() => setAllocateDraftDoctorIds([])}
-                className={`w-full p-3 rounded-xl border text-left font-bold flex items-center justify-between cursor-pointer ${
-                  allocateDraftDoctorIds.length === 0
-                    ? 'bg-sky-50 border-sky-400 text-sky-900'
-                    : 'bg-white border-slate-200 text-slate-700'
-                }`}
+                className={`w-full p-3 rounded-xl border text-left font-bold flex items-center justify-between cursor-pointer ${allocateDraftDoctorIds.length === 0
+                  ? 'bg-sky-50 border-sky-400 text-sky-900'
+                  : 'bg-white border-slate-200 text-slate-700'
+                  }`}
               >
                 <span>All Active Doctors</span>
                 {allocateDraftDoctorIds.length === 0 && <CheckCircle2 size={16} className="text-sky-600" />}
@@ -3513,11 +3486,10 @@ export default function HospitalAdminPortal({
                     onClick={() =>
                       setAllocateDraftDoctorIds((prev) => toggleDoctorIdInList(prev, doc.id))
                     }
-                    className={`w-full p-3 rounded-xl border text-left flex items-center justify-between cursor-pointer ${
-                      selected
-                        ? 'bg-blue-50 border-blue-400 text-blue-950'
-                        : 'bg-white border-slate-200 text-slate-700'
-                    }`}
+                    className={`w-full p-3 rounded-xl border text-left flex items-center justify-between cursor-pointer ${selected
+                      ? 'bg-blue-50 border-blue-400 text-blue-950'
+                      : 'bg-white border-slate-200 text-slate-700'
+                      }`}
                   >
                     <div>
                       <div className="font-bold">{doc.name}</div>
