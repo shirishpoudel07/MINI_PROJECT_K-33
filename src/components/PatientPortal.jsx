@@ -1200,14 +1200,12 @@ export default function PatientPortal({
   };
 
   return (
-    <div className="flex-1 min-w-0 w-full bg-transparent overflow-y-auto overflow-x-clip p-3 sm:p-5 lg:p-6 font-sans text-slate-900">
-      <div className="max-w-5xl mx-auto space-y-4 min-w-0">
-
-        {/* ============================================================== */}
-        {/* TOP PATIENT ACCOUNT BAR & NAVIGATION CONTROLS                  */}
-        {/* ============================================================== */}
-        <div className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl rounded-2xl border border-sky-900/10 p-3.5 sm:p-4 shadow-md shadow-sky-950/5 flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
-          
+    <div className="flex-1 min-w-0 w-full h-full min-h-0 flex flex-col overflow-hidden bg-transparent font-sans text-slate-900">
+      {/* ============================================================== */}
+      {/* PINNED TOP PATIENT ACCOUNT BAR & NAVIGATION CONTROLS           */}
+      {/* ============================================================== */}
+      <div className="shrink-0 z-30 bg-white/92 backdrop-blur-xl border-b border-sky-900/10 px-3 sm:px-5 lg:px-6 py-2.5 shadow-xs">
+        <div className="max-w-5xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
           {/* Active Patient Identity */}
           <div className="flex items-center gap-3 select-none min-w-0">
             <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-sky-500 via-blue-600 to-sky-700 text-white flex items-center justify-center font-black text-base shadow-sm shrink-0">
@@ -1394,6 +1392,11 @@ export default function PatientPortal({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Scrollable Patient Recovery Content Area */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-clip px-3 sm:px-5 lg:px-6 py-4">
+        <div className="max-w-5xl mx-auto space-y-4 min-w-0">
 
         {/* Floating Toast Notification (Highest Layer z-[90]) */}
         {switchToast && (
@@ -2110,6 +2113,7 @@ export default function PatientPortal({
 
         </div>
 
+        </div>
       </div>
 
       {/* ============================================================== */}

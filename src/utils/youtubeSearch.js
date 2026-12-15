@@ -8,9 +8,9 @@ export const DOCTOR_YOUTUBE_BLOCKED_TERMS =
   /\b(gym\s*workout|bodybuild(?:ing|er)?|hypertrophy|barbell|bench\s*press|deadlift|crossfit|weightlift(?:ing)?|9\s*shoulder|chest\s*workout|arm\s*workout|leg\s*day|six\s*pack|shredded|powerlifting|hiit|fitness\s*challenge|podcast|lecture|webinar|interview|seminar|q\s*&\s*a|full\s*routine|30\s*min|45\s*min|60\s*min|quad\s*set|straight\s*leg|wall\s*crawl|ankle\s*pump|edema\s*drainage|squat|lunge|plank|floor\s*workout|running|compilation|top\s*10|follow\s*along\s*class|group\s*class|couple|partner\s*workout|#shorts)\b/i;
 
 const DEFAULT_EMPTY_UPPER_BODY_QUERY =
-  'seated upper body physical therapy shoulder abduction elbow flexion range of motion';
+  'upper body physical therapy shoulder elbow wrist rehabilitation exercise';
 const REQUIRED_CLINICAL_SUFFIX =
-  'seated upper body physical therapy range of motion single person';
+  'physical therapy rehabilitation exercise';
 const NEGATIVE_FITNESS_EXCLUSIONS =
   '-squat -lunge -plank -floor -running -gym -bodybuilding -crossfit';
 export const SHORT_REHAB_MAX_SECONDS = 240; // 4 minutes
@@ -71,7 +71,7 @@ export function buildDoctorClinicalYouTubeQuery(rawQuery) {
     .trim();
   const base = stripped || DEFAULT_EMPTY_UPPER_BODY_QUERY;
   const withClinical = base === DEFAULT_EMPTY_UPPER_BODY_QUERY ||
-    /seated\s+upper\s+body\s+physical\s+therapy\s+range\s+of\s+motion\s+single\s+person/i.test(base)
+    /physical\s+therapy|physiotherapy|rehab(?:ilitation)?/i.test(base)
     ? base
     : `${base} ${REQUIRED_CLINICAL_SUFFIX}`;
   return `${withClinical} ${NEGATIVE_FITNESS_EXCLUSIONS}`;
@@ -96,7 +96,7 @@ export function hasConfiguredYouTubeApiKey() {
  */
 export async function searchClinicalYouTubeVideos(
   rawQuery,
-  { maxResults = 12, durationFilter = 'medium' } = {}
+  { maxResults = 24, durationFilter = 'any' } = {}
 ) {
   if (!ENV_YOUTUBE_API_KEY) {
     throw new Error(
@@ -109,7 +109,7 @@ export async function searchClinicalYouTubeVideos(
     durationFilter === 'short' || durationFilter === 'medium' || durationFilter === 'long'
       ? `&videoDuration=${durationFilter}`
       : '';
-  const fetchCount = Math.min(20, Math.max(Number(maxResults) || 12, 12));
+  const fetchCount = Math.min(35, Math.max(Number(maxResults) || 24, 30));
   const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true${validApiDuration}&safeSearch=strict&maxResults=${fetchCount}&q=${encodeURIComponent(
     clinicalQuery
   )}&key=${encodeURIComponent(ENV_YOUTUBE_API_KEY)}`;
@@ -157,8 +157,8 @@ export async function searchClinicalYouTubeVideos(
       if (DOCTOR_YOUTUBE_BLOCKED_TERMS.test(`${title} ${channelTitle}`)) return null;
 
       const durationSeconds = durationMap.has(ytId) ? durationMap.get(ytId) : null;
-      // Always filter out <60s YouTube Shorts; enforce upper/lower duration caps per active filter
-      if (durationSeconds !== null && durationSeconds <= 60) {
+      // Filter out ultra-short bumper clips (<20s) while keeping concise 30s-4m rehab demos
+      if (durationSeconds !== null && durationSeconds <= 20) {
         return null;
       }
       if (durationFilter === 'short' && durationSeconds !== null && durationSeconds > SHORT_REHAB_MAX_SECONDS) {

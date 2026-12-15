@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   PlayCircle, 
   PauseCircle, 
@@ -68,7 +69,7 @@ export default function VideoAssignment({
 
   // Direct Clinical YouTube SearchState (Doctor Portal)
   const [ytQuery, setYtQuery] = useState('');
-  const [ytDurationFilter, setYtDurationFilter] = useState('medium'); // 'medium' (excludes shorts & long compilations) | 'short' | 'any'
+  const [ytDurationFilter, setYtDurationFilter] = useState('any'); // 'any' | 'short' (< 4 min) | 'medium' (4-20 min)
   const [ytResults, setYtResults] = useState([]);
   const [ytSearching, setYtSearching] = useState(false);
   const [ytSearchError, setYtSearchError] = useState('');
@@ -280,10 +281,10 @@ export default function VideoAssignment({
     setYtHasSearched(true);
     try {
       const items = await searchClinicalYouTubeVideos(rawTerm, {
-        maxResults: 12,
+        maxResults: 24,
         durationFilter: activeDuration,
       });
-      setYtResults(items.slice(0, 6));
+      setYtResults(items.slice(0, 24));
       if (items.length === 0) {
         setYtSearchError(
           activeDuration === 'medium'
@@ -1177,28 +1178,28 @@ export default function VideoAssignment({
                   No exercises matched your filter. Try clearing the search or switching category.
                 </div>
               ) : (
-                <div className={`grid gap-4 ${isExpanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 2xl:grid-cols-2'}`}>
+                <div className={`grid gap-2.5 ${isExpanded ? 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : 'grid-cols-1 xl:grid-cols-2'}`}>
                   {filteredCatalogVideos.map((video) => {
                     const videoKey = getExerciseDedupKey(video);
                     const isAlreadyPrescribed = activeVideos.some(v => getExerciseDedupKey(v) === videoKey);
                     const tierLabel = video.isCoreDefault || video.isProtectedDefault
-                      ? 'Core Baseline'
+                      ? 'Core'
                       : Array.isArray(video.allocatedDoctorIds) && video.allocatedDoctorIds.length > 0
-                        ? 'Allocated to You'
-                        : 'Admin Approved';
+                        ? 'Allocated'
+                        : 'Approved';
 
                     return (
                       <div
                         key={`cat-${video.id}`}
                         className={`bg-white rounded-xl border border-gray-200 hover:border-blue-300 overflow-hidden shadow-2xs hover:shadow-xs transition-all min-w-0 flex ${
-                          isExpanded ? 'flex-col justify-between' : 'flex-col sm:flex-row'
+                          isExpanded ? 'flex-col justify-between' : 'flex-row'
                         }`}
                       >
-                        {/* Thumbnail */}
+                        {/* Compact Thumbnail */}
                         <div
                           onClick={() => handleOpenPreviewModal(video)}
                           className={`relative bg-slate-900 overflow-hidden group cursor-pointer shrink-0 ${
-                            isExpanded ? 'w-full aspect-video' : 'w-full aspect-video sm:w-44 sm:aspect-auto sm:min-h-[124px]'
+                            isExpanded ? 'w-full h-24' : 'w-28 sm:w-32 min-h-[88px]'
                           }`}
                         >
                           <img
@@ -1207,66 +1208,60 @@ export default function VideoAssignment({
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                           />
                           <div className="absolute inset-0 bg-black/20 group-hover:bg-black/35 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                            <PlayCircle size={28} className="text-white drop-shadow" />
+                            <PlayCircle size={22} className="text-white drop-shadow" />
                           </div>
-                          <div className="absolute bottom-1.5 right-1.5 bg-black/80 text-white text-[9px] px-1.5 py-0.5 rounded font-mono font-bold">
+                          <div className="absolute bottom-1 right-1 bg-black/80 text-white text-[9px] px-1 py-0.2 rounded font-mono font-bold">
                             {video.duration || '2:00'}
                           </div>
-                          <span className={`absolute top-1.5 left-1.5 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow max-w-[calc(100%-12px)] truncate ${
+                          <span className={`absolute top-1 left-1 text-white text-[8.5px] font-bold px-1.5 py-0.5 rounded shadow max-w-[calc(100%-8px)] truncate ${
                             video.isCoreDefault || video.isProtectedDefault ? 'bg-sky-700/95' : 'bg-blue-600/90'
                           }`}>
                             {tierLabel}
                           </span>
                         </div>
 
-                        {/* Card Body + Actions */}
-                        <div className="flex-1 min-w-0 p-3 flex flex-col justify-between gap-2.5">
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug line-clamp-2">
-                                {video.title}
-                              </h4>
-                            </div>
+                        {/* Compact Body + Actions */}
+                        <div className="flex-1 min-w-0 p-2 flex flex-col justify-between gap-1.5">
+                          <div className="min-w-0 space-y-1">
+                            <h4 className="text-[11px] font-extrabold text-slate-900 leading-tight line-clamp-2">
+                              {video.title}
+                            </h4>
 
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                                <CheckCircle2 size={10} />
-                                <span>Guided Ready</span>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                <CheckCircle2 size={9} />
+                                <span>Guided</span>
                               </span>
                               {video.category && (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-full">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[110px]">
                                   {video.category}
                                 </span>
                               )}
                             </div>
-
-                            <p className="text-[11px] text-sky-700 font-semibold line-clamp-1">
-                              {video.jointAngleSummary || resolveVerifiedExercise(video)?.jointAngleSummary}
-                            </p>
                           </div>
 
-                          {/* Action buttons */}
-                          <div className="pt-2 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
+                          {/* Compact Action buttons */}
+                          <div className="pt-1.5 border-t border-gray-100 flex items-center justify-between gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleOpenPreviewModal(video)}
-                              className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="px-2 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
-                              <Eye size={13} />
+                              <Eye size={11} />
                               <span>Preview</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => handleStartPrescribe(video)}
-                              className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                              className={`px-2 py-1 text-[11px] font-extrabold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                                 isAlreadyPrescribed
                                   ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
                                   : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs active:scale-95'
                               }`}
                             >
-                              {isAlreadyPrescribed ? <Check size={13} /> : <Plus size={13} />}
-                              <span>{isAlreadyPrescribed ? 'Allocate Another' : 'Allocate'}</span>
+                              {isAlreadyPrescribed ? <Check size={11} /> : <Plus size={11} />}
+                              <span>{isAlreadyPrescribed ? 'Added' : 'Allocate'}</span>
                             </button>
                           </div>
                         </div>
@@ -1341,9 +1336,9 @@ export default function VideoAssignment({
                       }}
                       className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 focus:outline-none focus:border-sky-500 cursor-pointer"
                     >
-                      <option value="medium">4–20 min</option>
-                      <option value="short">&lt; 4 min</option>
                       <option value="any">All Lengths</option>
+                      <option value="short">&lt; 4 min</option>
+                      <option value="medium">4–20 min</option>
                     </select>
 
                     <button
@@ -1383,22 +1378,22 @@ export default function VideoAssignment({
               {ytResults.length > 0 ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                    <span>Upper-Body Clinical Results ({Math.min(6, ytResults.length)} shown)</span>
+                    <span>Upper-Body Clinical Results ({Math.min(18, ytResults.length)} shown)</span>
                     <span className="text-sky-700">Preview framing before allocating</span>
                   </div>
-                  <div className={`grid gap-4 ${isExpanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 2xl:grid-cols-2'}`}>
-                    {ytResults.slice(0, 6).map((yt) => {
+                  <div className={`grid gap-2.5 ${isExpanded ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'}`}>
+                    {ytResults.slice(0, 18).map((yt) => {
                       const alreadyOnCurrent = activeVideos.some(
                         (v) => v.videoId === yt.videoId || v.youtubeId === yt.youtubeId
                       );
                       return (
                         <div
                           key={yt.youtubeId}
-                          className="rounded-2xl bg-white border border-slate-200/90 hover:border-sky-300 shadow-2xs hover:shadow-sm overflow-hidden transition-all flex flex-col justify-between min-w-0"
+                          className="rounded-xl bg-white border border-slate-200/90 hover:border-sky-300 shadow-2xs hover:shadow-sm overflow-hidden transition-all flex flex-col justify-between min-w-0"
                         >
                           <div
                             onClick={() => handleOpenPreviewModal(yt)}
-                            className="relative aspect-video w-full bg-slate-900 overflow-hidden cursor-pointer group"
+                            className="relative h-24 w-full bg-slate-900 overflow-hidden cursor-pointer group"
                           >
                             <img
                               src={yt.previewThumbnail || yt.thumbnail}
@@ -1406,48 +1401,48 @@ export default function VideoAssignment({
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
                             <div className="absolute inset-0 bg-slate-950/20 group-hover:bg-slate-950/40 transition-colors flex items-center justify-center">
-                              <div className="w-10 h-10 rounded-full bg-white/90 text-sky-700 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
-                                <PlayCircle size={22} />
+                              <div className="w-7 h-7 rounded-full bg-white/90 text-sky-700 flex items-center justify-center shadow group-hover:scale-110 transition-transform">
+                                <PlayCircle size={16} />
                               </div>
                             </div>
-                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-black/80 text-white border border-white/15">
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-black/80 text-white border border-white/15">
                               {yt.duration || 'YouTube'}
                             </span>
                           </div>
 
-                          <div className="p-3 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
-                            <div className="min-w-0 space-y-1.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                <CheckCircle2 size={10} />
-                                <span>Camera-Trackable Upper Body</span>
+                          <div className="p-2 flex-1 flex flex-col justify-between gap-1.5 min-w-0">
+                            <div className="min-w-0 space-y-1">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 max-w-full truncate">
+                                <CheckCircle2 size={9} className="shrink-0" />
+                                <span className="truncate">Camera-Trackable</span>
                               </span>
-                              <h4 className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2">
+                              <h4 className="text-[11px] font-extrabold text-slate-900 leading-tight line-clamp-2">
                                 {yt.title}
                               </h4>
-                              <p className="text-[11px] font-semibold text-slate-500 truncate">
+                              <p className="text-[10px] font-semibold text-slate-500 truncate">
                                 {yt.channelTitle}
                               </p>
                             </div>
 
-                            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => handleOpenPreviewModal(yt)}
-                                className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                                className="flex-1 py-1 px-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
                               >
-                                <Eye size={13} />
+                                <Eye size={11} />
                                 <span>Preview</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleStartPrescribe(yt)}
-                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-xs ${
+                                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer transition-all shadow-xs ${
                                   alreadyOnCurrent
                                     ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
                                     : 'bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white active:scale-95'
                                 }`}
                               >
-                                <Plus size={13} />
+                                <Plus size={11} />
                                 <span>Allocate</span>
                               </button>
                             </div>
@@ -1477,17 +1472,17 @@ export default function VideoAssignment({
       {/* ============================================================== */}
       {/* 2B. IN-APP YOUTUBE / CLINICAL VIDEO PREVIEW MODAL              */}
       {/* ============================================================== */}
-      {previewModalVideo && (
+      {previewModalVideo && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in"
+          className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-5 bg-slate-950/75 backdrop-blur-md animate-fade-in overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPreviewModalVideo(null);
           }}
         >
-          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden border border-white/80 animate-slide-up flex flex-col">
-            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 bg-gradient-to-r from-sky-50/80 via-white to-cyan-50/50">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[92vh] overflow-hidden border border-white/90 animate-slide-up flex flex-col my-auto">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 bg-gradient-to-r from-sky-50/90 via-white to-cyan-50/60 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
                   <Video size={16} />
                 </div>
                 <div className="min-w-0">
@@ -1502,14 +1497,14 @@ export default function VideoAssignment({
               <button
                 type="button"
                 onClick={() => setPreviewModalVideo(null)}
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0 transition-colors"
                 aria-label="Close video preview"
               >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="bg-black aspect-video w-full">
+            <div className="bg-black aspect-video w-full shrink-0">
               {resolveYouTubeEmbedUrl(previewModalVideo) ? (
                 <iframe
                   className="w-full h-full aspect-video"
@@ -1530,7 +1525,7 @@ export default function VideoAssignment({
               )}
             </div>
 
-            <div className="p-4 sm:p-5 bg-slate-50/80 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="p-4 sm:p-5 bg-slate-50/90 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 overflow-y-auto">
               <div className="text-xs text-slate-600 space-y-1.5 min-w-0">
                 <p className="font-extrabold text-slate-900 flex items-center gap-1.5">
                   <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
@@ -1570,15 +1565,16 @@ export default function VideoAssignment({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ============================================================== */}
       {/* 3. ALLOCATE TO ASSIGNED PATIENT / EDIT DOSAGE MODAL DIALOG     */}
       {/* ============================================================== */}
-      {(prescribingVideo || editingVideo) && (
+      {(prescribingVideo || editingVideo) && createPortal(
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-[96] flex items-center justify-center p-3 sm:p-5 bg-slate-950/60 backdrop-blur-md animate-fade-in overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setPrescribingVideo(null);
@@ -1586,14 +1582,22 @@ export default function VideoAssignment({
             }
           }}
         >
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-gray-200 animate-slide-up">
+          <div className="bg-white/95 backdrop-blur-2xl rounded-3xl shadow-[0_28px_70px_rgba(15,23,42,0.28)] max-w-xl w-full max-h-[90vh] overflow-hidden border border-white flex flex-col animate-slide-up my-auto">
             
-            <div className="px-5 py-3 border-b border-gray-200 flex items-center justify-between bg-slate-50/70">
-              <div className="flex items-center space-x-2">
-                <Dumbbell size={16} className="text-blue-600" />
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  {editingVideo ? 'Edit Routine Dosage' : 'Allocate Exercise to Patient'}
-                </h3>
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-sky-100 flex items-center justify-between gap-3 bg-gradient-to-r from-sky-50/90 via-white to-blue-50/70 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Dumbbell size={15} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-900 truncate">
+                    {editingVideo ? 'Edit Routine Dosage' : 'Allocate Exercise to Patient'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    Configure target joint, AI tracking profile &amp; clinical dosage
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -1601,51 +1605,79 @@ export default function VideoAssignment({
                   setPrescribingVideo(null);
                   setEditingVideo(null);
                 }}
-                className="text-gray-400 hover:text-gray-600 cursor-pointer p-1 rounded-lg"
+                className="p-1.5 rounded-xl bg-white/90 hover:bg-slate-100 text-slate-500 hover:text-slate-800 border border-slate-200/80 cursor-pointer shrink-0 transition-colors"
+                aria-label="Close modal"
               >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            {/* Scrollable Body */}
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
               {prescribingVideo ? (
                 <div className="space-y-3.5">
-                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200/80 flex items-center gap-3">
+                  <div className="p-3 rounded-2xl bg-sky-50/80 border border-sky-200/80 flex items-center gap-3">
                     <img
                       src={resolveClinicalThumbnail(prescribingVideo, libraryVideos)}
                       alt={prescribingVideo.title}
-                      className="w-16 h-11 rounded-lg object-cover bg-slate-900 shrink-0"
+                      className="w-20 h-12 rounded-xl object-cover bg-slate-900 shrink-0 border border-white shadow-2xs"
                     />
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-900 line-clamp-1">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs sm:text-sm font-extrabold text-slate-900 line-clamp-1">
                         {prescribingVideo.title}
                       </p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        {prescribingVideo.channelTitle || prescribingVideo.category || 'Clinical Rehab Exercise'}
-                      </p>
+                      <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                        <span className="text-[11px] font-medium text-slate-600 truncate">
+                          {prescribingVideo.channelTitle || prescribingVideo.category || 'Clinical Rehab Exercise'}
+                        </span>
+                        {prescribingVideo.duration && (
+                          <span className="px-1.5 py-0.5 rounded bg-white text-[10px] font-mono font-bold text-sky-700 border border-sky-200">
+                            {prescribingVideo.duration}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                        <UserCheck size={12} className="text-sky-600" />
+                        <span>Assigned Patient</span>
+                      </label>
+                      <select
+                        value={targetPatientId}
+                        onChange={(e) => setTargetPatientId(e.target.value)}
+                        className="w-full bg-white border border-slate-200 text-slate-900 text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 font-semibold cursor-pointer"
+                      >
+                        {assignedActivePatients.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.problem || p.condition ? `— ${p.problem || p.condition}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                        Pose Tracking Profile
+                      </label>
+                      <select
+                        value={selectedTrackerProfile}
+                        onChange={(e) => setSelectedTrackerProfile(e.target.value)}
+                        className="w-full bg-white border border-slate-200 text-slate-900 text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 font-semibold cursor-pointer"
+                      >
+                        {VERIFIED_DETECTOR_PROFILES.map((det) => (
+                          <option key={det.id} value={det.id}>
+                            {det.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
                   <div>
-                    <label className="flex items-center gap-1.5 text-xs font-bold text-gray-700 mb-1">
-                      <UserCheck size={13} className="text-sky-600" />
-                      <span>Assigned Active Patient</span>
-                    </label>
-                    <select
-                      value={targetPatientId}
-                      onChange={(e) => setTargetPatientId(e.target.value)}
-                      className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold cursor-pointer"
-                    >
-                      {assignedActivePatients.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} {p.problem || p.condition ? `— ${p.problem || p.condition}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
                       Target Joint
                     </label>
                     <div className="grid grid-cols-3 gap-2">
@@ -1654,10 +1686,10 @@ export default function VideoAssignment({
                           key={joint}
                           type="button"
                           onClick={() => setTargetJoint(joint)}
-                          className={`py-2 px-2.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                          className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                             targetJoint === joint
-                              ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
-                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-gray-200'
+                              ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
                           }`}
                         >
                           {joint}
@@ -1665,102 +1697,126 @@ export default function VideoAssignment({
                       ))}
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">
-                      MediaPipe Pose Tracking Profile
-                    </label>
-                    <select
-                      value={selectedTrackerProfile}
-                      onChange={(e) => setSelectedTrackerProfile(e.target.value)}
-                      className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold cursor-pointer"
-                    >
-                      {VERIFIED_DETECTOR_PROFILES.map((det) => (
-                        <option key={det.id} value={det.id}>
-                          {det.label} ({det.movementCue || det.jointAngleSummary})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
               ) : (
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Verified Exercise</label>
-                  <div className="w-full bg-slate-100 border border-gray-200 text-slate-800 text-xs sm:text-sm rounded-lg px-3 py-2 font-bold">
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                    Verified Exercise
+                  </label>
+                  <div className="w-full bg-slate-100 border border-slate-200 text-slate-800 text-xs sm:text-sm rounded-xl px-3.5 py-2.5 font-bold">
                     {editingVideo?.title}
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Prescribed Sets</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={customSets}
-                    onChange={(e) => setCustomSets(Math.max(1, parseInt(e.target.value) || 1))}
-                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
-                  />
+              {/* Quick Dosage Presets + Sets/Reps */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                    Clinical Dosage
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { label: 'Light 2×6', sets: 2, reps: 6 },
+                      { label: 'Gentle 2×8', sets: 2, reps: 8 },
+                      { label: 'Standard 3×10', sets: 3, reps: 10 },
+                    ].map((preset) => {
+                      const activePreset = customSets === preset.sets && customReps === preset.reps;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setCustomSets(preset.sets);
+                            setCustomReps(preset.reps);
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
+                            activePreset
+                              ? 'bg-sky-100 text-sky-800 border-sky-300'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Prescribed Reps</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="50"
-                    value={customReps}
-                    onChange={(e) => setCustomReps(Math.max(1, parseInt(e.target.value) || 1))}
-                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
-                  />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Prescribed Sets</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={customSets}
+                      onChange={(e) => setCustomSets(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full bg-white border border-slate-200 text-slate-900 text-xs sm:text-sm rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Prescribed Reps</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="50"
+                      value={customReps}
+                      onChange={(e) => setCustomReps(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full bg-white border border-slate-200 text-slate-900 text-xs sm:text-sm rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 font-bold"
+                    />
+                  </div>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Clinical Instructions</label>
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                  Clinical Instructions
+                </label>
                 <textarea
-                  rows="3"
+                  rows="2"
                   value={customNotes}
                   onChange={(e) => setCustomNotes(e.target.value)}
                   placeholder="Clinical instructions for form, tempo, and breathing..."
-                  className="w-full bg-white border border-gray-300 text-gray-900 text-xs rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full bg-white border border-slate-200 text-slate-900 text-xs rounded-xl p-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 resize-none"
                 ></textarea>
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 pt-2 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrescribingVideo(null);
-                    setEditingVideo(null);
-                  }}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isAllocating}
-                  onClick={editingVideo ? handleSaveEdit : handleConfirmPrescribe}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <Check size={14} />
-                  <span>{editingVideo ? 'Save Dosage' : isAllocating ? 'Allocating...' : 'Confirm & Allocate'}</span>
-                </button>
               </div>
             </div>
 
+            {/* Pinned Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setPrescribingVideo(null);
+                  setEditingVideo(null);
+                }}
+                className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isAllocating}
+                onClick={editingVideo ? handleSaveEdit : handleConfirmPrescribe}
+                className="px-4 py-2 bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 disabled:opacity-60 text-white rounded-xl text-xs font-extrabold shadow-sm transition-all cursor-pointer flex items-center gap-1.5 active:scale-95"
+              >
+                <Check size={14} />
+                <span>{editingVideo ? 'Save Dosage' : isAllocating ? 'Allocating...' : 'Confirm & Allocate'}</span>
+              </button>
+            </div>
+
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ============================================================== */}
       {/* 4. MAXIMIZED REVIEW MODAL (2×2 GRID OF ACTIVE EXERCISES)        */}
       {/* ============================================================== */}
-      {isMaximized && (
+      {isMaximized && createPortal(
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md overflow-hidden animate-fade-in"
+          className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md overflow-hidden animate-fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setIsMaximized(false);
@@ -1885,7 +1941,8 @@ export default function VideoAssignment({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
     </div>

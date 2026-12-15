@@ -387,7 +387,7 @@ export default function TopNav({
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl border-b border-slate-200/90 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.05)] font-sans">
+      <header className="sticky top-0 z-40 shrink-0 bg-white/95 backdrop-blur-xl border-b border-slate-200/90 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.05)] font-sans">
         {/* Top Accent Gradient Line */}
         <div className="h-[2px] w-full bg-gradient-to-r from-sky-500 via-blue-500 to-cyan-500" />
 

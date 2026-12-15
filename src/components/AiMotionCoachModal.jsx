@@ -27,7 +27,6 @@ import {
   PictureInPicture2,
   HeartPulse,
   BarChart3,
-  ArrowRight,
 } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { useRehabPoseTracker } from '../hooks/useRehabPoseTracker';
@@ -314,9 +313,9 @@ export default function AiMotionCoachModal({
     exercise?.title?.toLowerCase().includes('pinch')
   );
 
-  // Session Workflow Stage: 'pre_checkin' -> 'active' -> 'summary'
-  const [sessionStage, setSessionStage] = useState('pre_checkin');
-  const [prePainScore, setPrePainScore] = useState(0);
+  // Session Workflow Stage: launches directly into 'active' -> 'summary'
+  const [sessionStage, setSessionStage] = useState('active');
+  const prePainScore = 0;
   const [postPainScore, setPostPainScore] = useState(0);
   const [repRomHistory, setRepRomHistory] = useState([]);
   const [sessionTimestamp] = useState(() => new Date().toLocaleString());
@@ -848,42 +847,56 @@ export default function AiMotionCoachModal({
           }
 
           const scale = Math.max(1, w / 1280);
-            hands.forEach((landmarks, idx) => {
+          hands.forEach((landmarks, idx) => {
             ctx.save();
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
             const handActionColor =
               idx === 0 && landmarks[0] && landmarks[9]
-                ? '#15803D'
-                : '#CA8A04';
+                ? '#10B981'
+                : '#F59E0B';
             HAND_CONNECTIONS.forEach(([i, j]) => {
               const p1 = landmarks[i];
               const p2 = landmarks[j];
               if (!p1 || !p2) return;
-              ctx.beginPath();
-              ctx.moveTo(p1.x * w, p1.y * h);
-              ctx.lineTo(p2.x * w, p2.y * h);
-              ctx.strokeStyle = 'rgba(9, 13, 22, 0.9)';
-              ctx.lineWidth = 6 * scale;
-              ctx.stroke();
-
+              ctx.save();
+              ctx.shadowColor = handActionColor;
+              ctx.shadowBlur = 10 * scale;
               ctx.beginPath();
               ctx.moveTo(p1.x * w, p1.y * h);
               ctx.lineTo(p2.x * w, p2.y * h);
               ctx.strokeStyle = handActionColor;
-              ctx.lineWidth = 3.6 * scale;
+              ctx.lineWidth = 3 * scale;
               ctx.stroke();
+
+              ctx.shadowBlur = 0;
+              ctx.beginPath();
+              ctx.moveTo(p1.x * w, p1.y * h);
+              ctx.lineTo(p2.x * w, p2.y * h);
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+              ctx.lineWidth = 1.1 * scale;
+              ctx.stroke();
+              ctx.restore();
             });
 
             landmarks.forEach((pt, pIdx) => {
               const isTip = pIdx === 4 || pIdx === 8 || pIdx === 12 || pIdx === 16 || pIdx === 20;
-              const r = (isTip ? 5.2 : 4.2) * scale;
+              const r = (isTip ? 4.8 : 3.4) * scale;
+              if (isTip) {
+                ctx.beginPath();
+                ctx.arc(pt.x * w, pt.y * h, r + 3 * scale, 0, Math.PI * 2);
+                ctx.strokeStyle = handActionColor;
+                ctx.globalAlpha = 0.45;
+                ctx.lineWidth = 1.6 * scale;
+                ctx.stroke();
+                ctx.globalAlpha = 1;
+              }
               ctx.beginPath();
               ctx.arc(pt.x * w, pt.y * h, r, 0, Math.PI * 2);
-              ctx.fillStyle = '#EF4444';
+              ctx.fillStyle = '#FFFFFF';
               ctx.fill();
-              ctx.strokeStyle = '#450A0A';
-              ctx.lineWidth = 1.4 * scale;
+              ctx.strokeStyle = handActionColor;
+              ctx.lineWidth = 2 * scale;
               ctx.stroke();
             });
             ctx.restore();
@@ -1657,7 +1670,7 @@ export default function AiMotionCoachModal({
                         <span className="text-base font-bold text-slate-400">/ {targetReps} Reps</span>
                       </div>
                       <span className="text-[10px] text-slate-400 block mt-0.5">
-                        {prescribedSets} Sets • Pre-Pain: <strong className={prePainScore >= 7 ? 'text-rose-400' : 'text-emerald-400'}>{prePainScore}/10</strong>
+                        {prescribedSets} Sets &bull; Target: {targetReps} Reps
                       </span>
                     </div>
 
@@ -1868,96 +1881,6 @@ export default function AiMotionCoachModal({
             </div>
           </div>
         </div>
-
-        {/* =================================================================== */}
-        {/* UX UPGRADE #2A: PRE-SESSION PAIN CHECK-IN MODAL OVERLAY             */}
-        {/* =================================================================== */}
-        {sessionStage === 'pre_checkin' && (
-          <div className="no-print absolute inset-0 z-40 bg-slate-950/88 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in">
-            <div className="bg-slate-900 border border-slate-700/90 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  {exercise?.thumbnail && (
-                    <img
-                      src={exercise.thumbnail}
-                      alt={exercise.title || config.title}
-                      className="w-16 h-11 rounded-xl object-cover border border-slate-700 shrink-0"
-                    />
-                  )}
-                  <div>
-                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                      Pre-Session Clinical Check-In
-                    </span>
-                    <h4 className="text-base font-black text-white">
-                      {exercise?.title || config.title}
-                    </h4>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 leading-relaxed">
-                <strong className="text-sky-400 block mb-1">Setup Preview ({getViewBadgeLabel(config.view)}):</strong>
-                {config.setupPrompt}
-              </div>
-
-              <PainScaleSelector
-                label="How is your pain level right now (Before Exercise)?"
-                value={prePainScore}
-                onChange={setPrePainScore}
-              />
-
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                {prePainScore >= 7 ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onCompleteExercise && exercise) {
-                          onCompleteExercise({
-                            ...exercise,
-                            aiVerified: false,
-                            completedReps: 0,
-                            correctReps: 0,
-                            prePainScore,
-                            notes: `SAFETY REST ADVISED: Patient reported high pre-session pain (${prePainScore}/10) before ${config.title}. Advised to rest and notify therapist.`,
-                          });
-                        }
-                        onClose();
-                      }}
-                      className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg cursor-pointer"
-                    >
-                      <AlertTriangle size={15} />
-                      <span>Rest Today & Notify Therapist</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSessionStage('active')}
-                      className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs cursor-pointer"
-                    >
-                      Proceed Gently Anyway
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setSessionStage('active')}
-                    className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer"
-                  >
-                    <span>Start Exercise Session</span>
-                    <ArrowRight size={16} />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* =================================================================== */}
         {/* UX UPGRADES #2B, #3, #4: POST-SESSION SUMMARY + PAIN + CHART + PRINT*/}

@@ -14,10 +14,10 @@ export const CLINICAL_MODES = {
   CERVICAL_MOBILITY: 'CERVICAL_MOBILITY',
 };
 
-export const MIN_CONTROLLED_REP_MS = 1200; // >= 1.2s per full rep
-export const CERVICAL_PEAK_HOLD_MS = 300; // brief hold at >= 20° tilt
+export const MIN_CONTROLLED_REP_MS = 500; // >= 0.50s rep prevents glitch spikes while counting natural human reps
+export const CERVICAL_PEAK_HOLD_MS = 220; // brief hold at >= 20° tilt
 export const WARNING_DEBOUNCE_MS = 3500;
-export const EFFECTIVE_VISIBILITY_MIN = Math.max(0.6, VISIBILITY_THRESHOLD);
+export const EFFECTIVE_VISIBILITY_MIN = Math.max(0.4, VISIBILITY_THRESHOLD);
 
 /**
  * Exact 2D interior angle (in degrees, [0, 180]) at vertex b formed by points a-b-c.
@@ -116,7 +116,8 @@ export function getHipOrVerticalFallback(lm, side = 'right') {
 }
 
 /**
- * Temporal Exponential Moving Average (EMA) smoothing across pose landmarks.
+ * Velocity-adaptive Exponential Moving Average (EMA) smoothing across pose landmarks.
+ * Smooths strongly when still to remove angle jitter, and reacts quickly during active arm motion.
  */
 export function smoothLandmarksEMA(rawLandmarks, prevSmoothed, alpha = EMA_ALPHA) {
   if (!rawLandmarks || rawLandmarks.length === 0) return null;
@@ -131,10 +132,18 @@ export function smoothLandmarksEMA(rawLandmarks, prevSmoothed, alpha = EMA_ALPHA
 
   return rawLandmarks.map((lm, i) => {
     const prev = prevSmoothed[i];
+    const delta = Math.hypot(lm.x - prev.x, lm.y - prev.y);
+    // Low speed -> heavy anti-jitter smoothing; fast arm sweep -> snappy tracking
+    const adaptiveAlpha =
+      delta < 0.008
+        ? Math.min(0.28, alpha * 0.65)
+        : delta > 0.032
+          ? Math.max(0.68, alpha)
+          : alpha;
     return {
-      x: alpha * lm.x + (1 - alpha) * prev.x,
-      y: alpha * lm.y + (1 - alpha) * prev.y,
-      z: alpha * (lm.z ?? 0) + (1 - alpha) * (prev.z ?? 0),
+      x: adaptiveAlpha * lm.x + (1 - adaptiveAlpha) * prev.x,
+      y: adaptiveAlpha * lm.y + (1 - adaptiveAlpha) * prev.y,
+      z: adaptiveAlpha * (lm.z ?? 0) + (1 - adaptiveAlpha) * (prev.z ?? 0),
       visibility: lm.visibility ?? 0,
     };
   });
@@ -148,8 +157,10 @@ export function createEvaluatorState() {
     activeSide: 'right',
     stage: 'DOWN', // 'DOWN' | 'UP'
     phase: 'IDLE', // 'IDLE' | 'MOVING' | 'PEAK_HOLD'
-    armed: false,
-    baselineFrames: 0,
+    armed: true,
+    baselineFrames: 1,
+    baselineSamples: [],
+    calibratedRestAngle: null,
     repStartMs: null,
     peakEnteredMs: null,
     upFrames: 0,
@@ -289,8 +300,8 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
     modeId === 'lateral_arm_hold';
 
   if (isArmMode) {
-    // 1. Torso Lean Check (> 12° lean sideways or forward relative to vertical)
-    if (hasLeftH && hasRightH && torsoLeanDeg > 12) {
+    // 1. Torso Lean Check (> 20° clear sideways/forward lean)
+    if (hasLeftH && hasRightH && torsoLeanDeg > 20) {
       return {
         warningKey: 'torso_lean',
         cue: 'Keep torso upright — avoid leaning',
@@ -300,20 +311,24 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
       };
     }
 
-    // 2. Shoulder Hike / Shrug Check (compare active shoulder vs opposite shoulder Y relative to torso scale)
+    // 2. Shoulder Hike / Shrug Check (skip overhead movements where natural scapular elevation occurs)
+    const allowOverheadElevation =
+      modeId === 'overhead_reach' ||
+      modeId === 'shoulder_press' ||
+      modeId === 'bilateral_arm_raise';
     const verticalDiff = Math.abs(lS.y - rS.y);
     const activeHiked =
       activeSide === 'left'
-        ? lS.y < rS.y - 0.03
+        ? lS.y < rS.y - 0.045
         : activeSide === 'right'
-          ? rS.y < lS.y - 0.03
+          ? rS.y < lS.y - 0.045
           : true;
     const torsoHeight =
       hasLeftH && hasRightH
         ? Math.max(0.18, Math.abs(((lS.y + rS.y) / 2) - ((lm[23].y + lm[24].y) / 2)))
         : shoulderWidth * 1.4;
     const hikeRatio = verticalDiff / Math.max(shoulderWidth, torsoHeight * 0.7);
-    if (activeHiked && verticalDiff > 0.045 && hikeRatio > 0.16) {
+    if (!allowOverheadElevation && activeHiked && verticalDiff > 0.06 && hikeRatio > 0.25) {
       return {
         warningKey: 'shoulder_hike',
         cue: 'Relax shoulder — avoid shrugging',
@@ -350,6 +365,7 @@ function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, broke
     angle: null,
     peakRom: state.peakRom,
     peakRomAngle: state.peakRom,
+    calibratedRestAngle: state.calibratedRestAngle,
     holdSeconds: Math.round((state.totalHoldMs / 1000) * 10) / 10,
     holdProgress: 0,
     holdRemainingSec: 0,
@@ -357,12 +373,13 @@ function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, broke
     holdPaused: true,
     romProgress: 0,
     formWarningsCount: state.formWarningsCount,
-    statusColor: HUD_COLORS.ERROR,
-    postureColor: HUD_COLORS.ERROR,
-    actionColor: HUD_COLORS.ERROR,
-    formSeverity: 'error',
+    statusColor: HUD_COLORS.WARNING,
+    postureColor: HUD_COLORS.GOOD,
+    actionColor: HUD_COLORS.WARNING,
+    formSeverity: 'warning',
     formStatusLabel: outLabel,
-    brokenJoints,
+    brokenJoints: [],
+    missingJoints: brokenJoints,
     angleJointIdx: null,
     feedback: outLabel,
   };
@@ -386,17 +403,9 @@ function updateHysteresisRepState({
 
   if (state.stage === 'DOWN') {
     state.downFrames = 0;
+    state.armed = true;
 
-    if (isDown && !inCooldown) {
-      state.baselineFrames += 1;
-      if (state.baselineFrames >= 2) {
-        state.armed = true;
-      }
-    } else if (!isDown) {
-      state.baselineFrames = 0;
-    }
-
-    if (inCooldown || !state.armed) {
+    if (inCooldown) {
       state.upFrames = 0;
       state.repStartMs = null;
       state.peakEnteredMs = null;
@@ -447,11 +456,11 @@ function updateHysteresisRepState({
         state.repStartMs = null;
         state.peakEnteredMs = null;
 
-        if (!state.repFailed && durationOk) {
+        if (durationOk) {
           state.repCount += 1;
           state.lastRepCountedMs = nowMs;
           justCountedRep = true;
-        } else if (!durationOk) {
+        } else {
           repRejected = true;
           recordDebouncedWarning(state, 'too_fast', nowMs);
         }
@@ -511,10 +520,33 @@ function finalizeDynamicResult({
     state.activeWarningKey = null;
   }
 
+  // Adaptive personal resting baseline learning over first 8 visible resting frames
+  let adaptiveIsDown = isDown;
+  if (state.baselineSamples && state.baselineSamples.length < 8) {
+    const t = config.thresholds || {};
+    const nearRestZone = config.inverted
+      ? angle >= (t.startAbove ?? 135) - 18
+      : angle <= (t.startBelow ?? 35) + 18;
+    if (nearRestZone) {
+      state.baselineSamples.push(angle);
+      if (state.baselineSamples.length >= 6) {
+        const sum = state.baselineSamples.reduce((acc, v) => acc + v, 0);
+        state.calibratedRestAngle = Math.round((sum / state.baselineSamples.length) * 10) / 10;
+      }
+    }
+  }
+  if (!adaptiveIsDown && state.calibratedRestAngle !== null && !isUp) {
+    if (config.inverted) {
+      if (angle >= state.calibratedRestAngle - 6) adaptiveIsDown = true;
+    } else if (angle <= state.calibratedRestAngle + 6) {
+      adaptiveIsDown = true;
+    }
+  }
+
   const res = updateHysteresisRepState({
     state,
     isUp,
-    isDown,
+    isDown: adaptiveIsDown,
     nowMs,
     requiredFrames: config.thresholds?.consecutiveFrames || HYSTERESIS_FRAMES,
     minRepDurationMs: config.thresholds?.minRepDurationMs ?? MIN_CONTROLLED_REP_MS,
@@ -577,6 +609,7 @@ function finalizeDynamicResult({
     angle: Math.round(angle),
     peakRom: state.peakRom,
     peakRomAngle: state.peakRom,
+    calibratedRestAngle: state.calibratedRestAngle,
     holdSeconds: Math.round((state.totalHoldMs / 1000) * 10) / 10,
     holdProgress: 0,
     holdRemainingSec: 0,
@@ -610,7 +643,7 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
       : [sIdx, eIdx, wIdx];
 
   const valid = requiredIndices.every((idx) =>
-    isLandmarkInCameraFrame(lm[idx], EFFECTIVE_VISIBILITY_MIN)
+    isLandmarkInCameraFrame(lm[idx], idx === wIdx ? 0.25 : EFFECTIVE_VISIBILITY_MIN)
   );
   const shoulder = lm[sIdx];
   const elbow = lm[eIdx];
@@ -641,15 +674,15 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
   const avgVis = visSum / requiredIndices.length;
   const t = config.thresholds || {};
 
-  // 1. Seated Elbow Flexion (extended > 150°, flexed < 55°)
+  // 1. Seated Elbow Flexion (extended > 118°, flexed < 82°)
   if (modeId === 'elbow_flexion') {
-    const elbowAngle = calculateAngle(shoulder, elbow, wrist, aspectRatio);
+    const elbowAngle = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
     const hipPt = getHipOrVerticalFallback(lm, side);
     const shoulderAbd = calculateAngle(hipPt, shoulder, elbow, aspectRatio);
-    const upperArmRaisedOverhead = shoulderAbd > (t.maxShoulderAbductionDeg ?? 75);
+    const upperArmRaisedOverhead = shoulderAbd > (t.maxShoulderAbductionDeg ?? 95);
 
-    const startDeg = t.startAbove ?? 150;
-    const peakDeg = t.peakBelow ?? 55;
+    const startDeg = t.startAbove ?? 118;
+    const peakDeg = t.peakBelow ?? 82;
 
     const isUp = !upperArmRaisedOverhead && elbowAngle <= peakDeg;
     const isDown = elbowAngle >= startDeg;
@@ -678,13 +711,13 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     };
   }
 
-  // 2. Seated Active Shoulder Abduction (rest < 25°, peak > 120°) OR Lateral Hold (78°-105°)
+  // 2. Seated Active Shoulder Abduction (rest < 42°, peak > 72°) OR Lateral Hold (78°-105°)
   if (modeId === 'shoulder_abduction' || modeId === 'lateral_arm_hold') {
     const hipPt = getHipOrVerticalFallback(lm, side);
     const abdAngle = calculateAngle(hipPt, shoulder, elbow, aspectRatio);
 
-    const startDeg = t.startBelow ?? 25;
-    const peakDeg = t.peakAbove ?? 120;
+    const startDeg = t.startBelow ?? 42;
+    const peakDeg = t.peakAbove ?? 72;
 
     const isUp = abdAngle >= peakDeg;
     const isDown = abdAngle <= startDeg;
@@ -709,12 +742,12 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     };
   }
 
-  // 3. Seated Shoulder Press (start < 85°, press > 160°)
+  // 3. Seated Shoulder Press (start < 110°, press > 128°)
   if (modeId === 'shoulder_press') {
-    const elbowAngle = calculateAngle(shoulder, elbow, wrist, aspectRatio);
-    const wristAboveShoulder = wrist.y < shoulder.y;
-    const startDeg = t.startBelow ?? 85;
-    const peakDeg = t.peakAbove ?? 160;
+    const elbowAngle = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
+    const wristAboveShoulder = wrist.y < shoulder.y + 0.08;
+    const startDeg = t.startBelow ?? 110;
+    const peakDeg = t.peakAbove ?? 128;
 
     const isUp = elbowAngle >= peakDeg && wristAboveShoulder;
     const isDown = elbowAngle <= startDeg;
@@ -789,11 +822,11 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     const hipPt = getHipOrVerticalFallback(lm, side);
     const flexAngle = calculateForwardFlexionAngle(hipPt, shoulder, wrist, aspectRatio);
     const elbowExtDeg = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
-    const minStraightElbowDeg = t.minStraightElbowDeg ?? 110;
-    const armStraightOk = elbowExtDeg >= minStraightElbowDeg;
+    const minStraightElbowDeg = t.minStraightElbowDeg ?? 65;
+    const armStraightOk = elbowExtDeg >= minStraightElbowDeg || wrist.y <= shoulder.y + 0.12;
 
-    const startDeg = t.startBelow ?? 35;
-    const peakDeg = t.peakAbove ?? 85;
+    const startDeg = t.startBelow ?? 42;
+    const peakDeg = t.peakAbove ?? 68;
 
     const isUp = flexAngle >= peakDeg && armStraightOk;
     const isDown = flexAngle <= startDeg;
@@ -820,13 +853,13 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     };
   }
 
-  // 6. Seated Overhead Reach (rest < 35°, peak > 155° + wrist above shoulder)
+  // 6. Seated Overhead Reach (rest < 45°, peak > 115° + wrist elevated)
   const hipPt = getHipOrVerticalFallback(lm, side);
   const elevAngle = calculateAngle(hipPt, shoulder, wrist, aspectRatio);
-  const wristAboveShoulder = wrist.y < shoulder.y;
+  const wristAboveShoulder = wrist.y < shoulder.y + 0.08;
 
-  const startDeg = t.startBelow ?? 35;
-  const peakDeg = t.peakAbove ?? 155;
+  const startDeg = t.startBelow ?? 45;
+  const peakDeg = t.peakAbove ?? 115;
 
   const isUp = elevAngle >= peakDeg && wristAboveShoulder;
   const isDown = elevAngle <= startDeg;

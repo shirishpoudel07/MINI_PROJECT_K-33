@@ -137,27 +137,45 @@ function getGoniometerTriplet(lm, config, evalResult) {
   return null;
 }
 
-function drawOpenCvBoneSegment(ctx, x1, y1, x2, y2, color, lineThickness, scale) {
-  // Crisp dark casing underneath so dark green/yellow/red pops cleanly against any clothing
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.strokeStyle = 'rgba(9, 13, 22, 0.9)';
-  ctx.lineWidth = (lineThickness + 3) * scale;
-  ctx.stroke();
+function drawSleekBoneSegment(ctx, x1, y1, x2, y2, color, lineThickness, scale, isActive = true) {
+  ctx.save();
+  if (isActive) {
+    // Soft ambient neon halo around the active clinical limb or alignment spine
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12 * scale;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineThickness * scale;
+    ctx.stroke();
 
-  // Solid OpenCV colored bone segment (Dark Green / Yellow / Red)
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = lineThickness * scale;
-  ctx.stroke();
+    // Fine bright center filament for modern sports-science precision look
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = Math.max(1, lineThickness * 0.32 * scale);
+    ctx.stroke();
+  } else {
+    // Sleek subtle translucent wireframe for passive background anatomy
+    ctx.shadowColor = 'rgba(15, 23, 42, 0.45)';
+    ctx.shadowBlur = 4 * scale;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineThickness * scale;
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /**
- * OpenCV-style human body skeleton overlay synchronized 1:1 with smoothed landmarks.
- * Uses bold dark-outlined Green, Yellow, and Red lines per live action + solid Red joint dots.
+ * Modern luminous clinical AR skeleton overlay synchronized 1:1 with velocity-smoothed landmarks.
+ * Highlights the active rehab limb & torso spine in vibrant Emerald / Amber / Coral-Red while
+ * keeping background joints subtle and unobstructed.
  */
 function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
   ctx.clearRect(0, 0, width, height);
@@ -172,16 +190,20 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
   const activeEdgeSet = new Set(
     activeConnections.map(([a, b]) => (a < b ? `${a}-${b}` : `${b}-${a}`))
   );
-  const brokenSet = new Set(evalResult.brokenJoints || []);
-  const actionColor = evalResult.actionColor || evalResult.statusColor || HUD_COLORS.GOOD;
-  const postureColor = evalResult.postureColor || (brokenSet.size > 0 ? HUD_COLORS.ERROR : HUD_COLORS.GOOD);
-  const jointDotColor = HUD_COLORS.JOINT_DOT || '#EF4444';
+  const brokenSet = new Set(evalResult.outOfFrame ? [] : (evalResult.brokenJoints || []));
+  const actionColor = evalResult.outOfFrame
+    ? HUD_COLORS.WARNING
+    : (evalResult.actionColor || evalResult.statusColor || HUD_COLORS.GOOD);
+  const postureColor = evalResult.outOfFrame
+    ? HUD_COLORS.GOOD
+    : (evalResult.postureColor || (brokenSet.size > 0 ? HUD_COLORS.ERROR : HUD_COLORS.GOOD));
+  const passiveColor = HUD_COLORS.PASSIVE || 'rgba(125, 211, 252, 0.52)';
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Vertical Spine Centerline (shoulder midpoint -> hip midpoint, solid OpenCV line)
+  // 1. Subtle Torso Posture Spine (shoulder midpoint -> hip midpoint)
   const lS = lm[11];
   const rS = lm[12];
   const lH = lm[23];
@@ -197,10 +219,21 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     const midSY = ((lS.y + rS.y) / 2) * height;
     const midHX = ((lH.x + rH.x) / 2) * width;
     const midHY = ((lH.y + rH.y) / 2) * height;
-    drawOpenCvBoneSegment(ctx, midSX, midSY, midHX, midHY, postureColor, 4.6, scale);
+    const hasPostureFault = brokenSet.has(11) || brokenSet.has(12) || brokenSet.has(23) || brokenSet.has(24);
+    drawSleekBoneSegment(
+      ctx,
+      midSX,
+      midSY,
+      midHX,
+      midHY,
+      hasPostureFault ? HUD_COLORS.ERROR : postureColor,
+      2.6,
+      scale,
+      hasPostureFault
+    );
   }
 
-  // 2. Full-Body Anatomical Wireframe (Torso bars, Arms, Hands, Legs, Feet)
+  // 2. Clean Translucent Background Anatomy Mesh (non-active limbs always stay clean cyan unless posture fault)
   FULL_BODY_EDGES.forEach(([i, j]) => {
     const p1 = lm[i];
     const p2 = lm[j];
@@ -210,12 +243,22 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     const edgeKey = i < j ? `${i}-${j}` : `${j}-${i}`;
     if (activeEdgeSet.has(edgeKey)) return;
 
-    const isBrokenEdge = brokenSet.has(i) || brokenSet.has(j);
-    const segmentColor = isBrokenEdge ? HUD_COLORS.ERROR : postureColor;
-    drawOpenCvBoneSegment(ctx, p1.x * width, p1.y * height, p2.x * width, p2.y * height, segmentColor, 4.4, scale);
+    const isBrokenEdge = !evalResult.outOfFrame && (brokenSet.has(i) || brokenSet.has(j));
+    const segmentColor = isBrokenEdge ? HUD_COLORS.ERROR : passiveColor;
+    drawSleekBoneSegment(
+      ctx,
+      p1.x * width,
+      p1.y * height,
+      p2.x * width,
+      p2.y * height,
+      segmentColor,
+      isBrokenEdge ? 3.2 : 2.1,
+      scale,
+      isBrokenEdge
+    );
   });
 
-  // 3. Live Dynamic Goniometer Arc at Active Joint
+  // 3. Calibrated Dynamic Goniometer Sector & Outer Gauge Arc at Active Joint
   if (evalResult.angle !== null) {
     const triplet = getGoniometerTriplet(lm, config, evalResult);
     if (triplet && triplet[0] && triplet[1] && triplet[2]) {
@@ -231,28 +274,33 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
         while (diff < -Math.PI) diff += 2 * Math.PI;
         const anticlockwise = diff < 0;
 
-        const arcRadius = 30 * scale;
+        const arcRadius = 36 * scale;
         ctx.save();
+        const grad = ctx.createRadialGradient(vx, vy, 4 * scale, vx, vy, arcRadius);
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+        grad.addColorStop(1, actionColor);
         ctx.beginPath();
         ctx.moveTo(vx, vy);
         ctx.arc(vx, vy, arcRadius, a1, a2, anticlockwise);
         ctx.closePath();
-        ctx.fillStyle = actionColor;
-        ctx.globalAlpha = 0.2;
+        ctx.fillStyle = grad;
+        ctx.globalAlpha = 0.24;
         ctx.fill();
 
+        ctx.shadowColor = actionColor;
+        ctx.shadowBlur = 8 * scale;
         ctx.beginPath();
         ctx.arc(vx, vy, arcRadius, a1, a2, anticlockwise);
-        ctx.globalAlpha = 0.92;
+        ctx.globalAlpha = 0.95;
         ctx.strokeStyle = actionColor;
-        ctx.lineWidth = 2.2 * scale;
+        ctx.lineWidth = 2.6 * scale;
         ctx.stroke();
         ctx.restore();
       }
     }
   }
 
-  // 4. Active Exercise Limb Bones (Thick Green / Yellow / Red per live action)
+  // 4. Active Exercise Limb Vectors (Luminous Glowing Emerald / Amber / Coral-Red)
   activeConnections.forEach(([i, j]) => {
     const p1 = lm[i];
     const p2 = lm[j];
@@ -261,10 +309,10 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
 
     const isSegmentBroken = brokenSet.has(i) || brokenSet.has(j);
     const segmentColor = isSegmentBroken ? HUD_COLORS.ERROR : actionColor;
-    drawOpenCvBoneSegment(ctx, p1.x * width, p1.y * height, p2.x * width, p2.y * height, segmentColor, 5.4, scale);
+    drawSleekBoneSegment(ctx, p1.x * width, p1.y * height, p2.x * width, p2.y * height, segmentColor, 3.8, scale, true);
   });
 
-  // 5. Solid Red Anatomical Joint Circles (matching OpenCV reference skeleton)
+  // 5. Concentric Precision Anatomical Joint Nodes (bright modern clinical nodes)
   BODY_JOINT_NODES.forEach((idx) => {
     const pt = lm[idx];
     if (!pt || (pt.visibility ?? 0) < 0.25) return;
@@ -274,28 +322,40 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
     const isAngleJoint = idx === evalResult.angleJointIdx;
     const isActiveJoint = activeJointSet.has(idx);
     const isBroken = brokenSet.has(idx);
-    const r = (isAngleJoint ? 7.2 : isActiveJoint ? 6.2 : 5.2) * scale;
 
-    if (isBroken || isAngleJoint) {
+    if (!isActiveJoint && !isAngleJoint && !isBroken) {
+      // Subtle passive reference dot
       ctx.beginPath();
-      ctx.arc(x, y, r + 4 * scale, 0, Math.PI * 2);
-      ctx.strokeStyle = isBroken ? HUD_COLORS.ERROR : actionColor;
-      ctx.globalAlpha = isBroken ? 0.9 : 0.45;
-      ctx.lineWidth = 2 * scale;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.arc(x, y, 2.8 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.72)';
+      ctx.fill();
+      return;
     }
 
+    const r = (isAngleJoint ? 5.8 : 4.6) * scale;
+    const nodeColor = isBroken ? HUD_COLORS.ERROR : actionColor;
+
+    // Outer luminous pulse ring
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r + (isAngleJoint ? 5.5 : 3.5) * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = nodeColor;
+    ctx.globalAlpha = isBroken ? 0.92 : isAngleJoint ? 0.55 : 0.35;
+    ctx.lineWidth = (isAngleJoint ? 2 : 1.5) * scale;
+    ctx.stroke();
+    ctx.restore();
+
+    // Precision white center ringed by status color
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = jointDotColor;
+    ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.strokeStyle = '#450A0A';
-    ctx.lineWidth = 1.6 * scale;
+    ctx.strokeStyle = nodeColor;
+    ctx.lineWidth = 2.4 * scale;
     ctx.stroke();
   });
 
-  // 6. Upright Angle Telemetry Pill (un-mirrored relative to mirrored canvas)
+  // 6. Floating Glass Angle Pill (un-mirrored relative to mirrored canvas)
   if (evalResult.angle !== null && evalResult.angleJointIdx !== null) {
     const anchor = lm[evalResult.angleJointIdx];
     if (anchor && (anchor.visibility ?? 0) > 0.25) {
@@ -304,27 +364,30 @@ function drawClinicalCanvasOverlay(ctx, width, height, lm, config, evalResult) {
       const ay = anchor.y * height;
 
       ctx.save();
-      ctx.font = `700 ${Math.round(13 * scale)}px Inter, system-ui, sans-serif`;
+      ctx.font = `800 ${Math.round(13 * scale)}px Inter, system-ui, sans-serif`;
       const textW = ctx.measureText(label).width;
-      const boxW = textW + 16 * scale;
-      const boxH = 24 * scale;
+      const boxW = textW + 18 * scale;
+      const boxH = 26 * scale;
 
-      ctx.translate(ax, ay - 30 * scale);
+      ctx.translate(ax, ay - 34 * scale);
       ctx.scale(-1, 1);
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.shadowColor = actionColor;
+      ctx.shadowBlur = 10 * scale;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
       ctx.beginPath();
-      ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 7 * scale);
+      ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 9 * scale);
       ctx.fill();
 
+      ctx.shadowBlur = 0;
       ctx.strokeStyle = actionColor;
-      ctx.lineWidth = 2 * scale;
+      ctx.lineWidth = 1.8 * scale;
       ctx.stroke();
 
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, 0, 0);
+      ctx.fillText(label, 0, 0.5);
       ctx.restore();
     }
   }
