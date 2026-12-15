@@ -12,8 +12,9 @@ let socket = null;
 export function getSocket() {
   if (!socket && typeof window !== 'undefined') {
     socket = io(SOCKET_URL, {
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       autoConnect: true,
+      reconnectionDelay: 1000,
     });
   }
   return socket;
@@ -31,25 +32,68 @@ function getStoredAdminPasscode(explicitPasscode) {
   return '';
 }
 
+function getStoredSessionToken() {
+  if (typeof window !== 'undefined') {
+    try {
+      return window.sessionStorage.getItem('virtuheal_session_token') || '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function setSessionToken(token) {
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        window.sessionStorage.setItem('virtuheal_session_token', String(token));
+      } else {
+        window.sessionStorage.removeItem('virtuheal_session_token');
+      }
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+  }
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
+  const token = getStoredSessionToken();
   const headers = {
     'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
-  try {
-    const response = await fetch(url, { ...options, headers });
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({}));
-      const err = new Error(errorBody.error || `HTTP error! status: ${response.status}`);
-      err.status = response.status;
-      throw err;
+  const isIdempotentGet = !options.method || options.method.toUpperCase() === 'GET';
+  const maxAttempts = isIdempotentGet ? 2 : 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch(url, { ...options, headers });
+      if (!response.ok) {
+        if (attempt < maxAttempts && response.status === 502) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        const errorBody = await response.json().catch(() => ({}));
+        const err = new Error(errorBody.error || `HTTP error! status: ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      return await response.json();
+    } catch (error) {
+      const isTransientNetwork =
+        error?.name === 'TypeError' ||
+        String(error?.message || '').toLowerCase().includes('fetch');
+      if (attempt < maxAttempts && isTransientNetwork) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      console.warn(`API request error (${endpoint}):`, error.message);
+      throw error;
     }
-    return await response.json();
-  } catch (error) {
-    console.warn(`API request error (${endpoint}):`, error.message);
-    throw error;
   }
 }
 
@@ -60,6 +104,11 @@ export const loginPatient = (credentials) =>
   request('/patients/login', {
     method: 'POST',
     body: JSON.stringify(credentials),
+  });
+export const registerPatient = (payload) =>
+  request('/patients/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 export const createPatient = (patientData) =>
   request('/patients', {
@@ -149,9 +198,10 @@ export const createNotification = (notificationData) =>
     method: 'POST',
     body: JSON.stringify(notificationData),
   });
-export const markNotificationRead = (id) =>
+export const markNotificationRead = (id, data = null) =>
   request(`/notifications/${id}/read`, {
     method: 'PATCH',
+    ...(data ? { body: JSON.stringify(data) } : {}),
   });
 export const markAllNotificationsRead = (params = {}) => {
   const cleanParams = Object.fromEntries(
@@ -173,6 +223,12 @@ export const createPainLog = (painData) =>
   request('/pain-logs', {
     method: 'POST',
     body: JSON.stringify(painData),
+  });
+
+export const respondToPainLog = (painLogId, responseData) =>
+  request(`/pain-logs/${painLogId}/respond`, {
+    method: 'PATCH',
+    body: JSON.stringify(responseData),
   });
 
 // Hospital Admin API (/api/admin)
@@ -205,6 +261,13 @@ export const updateAdminDoctor = (id, data, passcode) =>
     body: JSON.stringify(data),
   });
 
+export const updateAdminDoctorStatus = (id, isActive, passcode) =>
+  request(`/admin/doctors/${id}/status`, {
+    method: 'PATCH',
+    headers: adminHeaders(passcode),
+    body: JSON.stringify({ isActive }),
+  });
+
 export const createAdminPatient = (patientData, passcode) =>
   request('/admin/patients', {
     method: 'POST',
@@ -219,6 +282,20 @@ export const updateAdminPatient = (id, data, passcode) =>
     body: JSON.stringify(data),
   });
 
+export const updateAdminPatientStatus = (id, isActive, passcode) =>
+  request(`/admin/patients/${id}/status`, {
+    method: 'PATCH',
+    headers: adminHeaders(passcode),
+    body: JSON.stringify({ isActive }),
+  });
+
+export const assignAdminPatientDoctor = (id, doctorId, passcode) =>
+  request(`/admin/patients/${id}/assign`, {
+    method: 'PATCH',
+    headers: adminHeaders(passcode),
+    body: JSON.stringify({ doctorId: doctorId || null }),
+  });
+
 export const allotPatientExercises = (patientId, exercises, passcode) =>
   request(`/admin/patients/${patientId}/exercises`, {
     method: 'PUT',
@@ -230,6 +307,13 @@ export const deleteAdminPatient = (id, passcode) =>
   request(`/admin/patients/${id}`, {
     method: 'DELETE',
     headers: adminHeaders(passcode),
+  });
+
+export const clearAdminPatientChat = (id, passcode) =>
+  request(`/admin/patients/${id}/messages`, {
+    method: 'DELETE',
+    headers: adminHeaders(passcode),
+    body: JSON.stringify({}),
   });
 
 export const uploadAdminVideoFile = async (file, passcode) => {

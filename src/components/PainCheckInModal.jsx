@@ -186,6 +186,22 @@ export default function PainCheckInModal({
           upsertDoctorPainNotification(clinicianNotif);
         }
 
+        let offlineAutoMessage = null;
+        if (numSeverity >= 7 || sensation === 'Sharp') {
+          const offlineAlertText = `Care Team Alert: High pain detected (${sensation}, Level ${numSeverity}/10 on ${allZoneLabels}). We have paused your currently planned exercises for today—your report has been sent to your clinician, who will prepare a gentler recovery plan shortly.`;
+          offlineAutoMessage = {
+            id: `msg-pain-alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            patientId: cleanPatientId,
+            sender: 'doctor',
+            sender_id: doctorId || 'doctor',
+            receiver_id: cleanPatientId,
+            text: offlineAlertText,
+            message_text: offlineAlertText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            createdAt: new Date().toISOString(),
+          };
+        }
+
         setSavedConfirmed(true);
         if (onSaved) {
           onSaved({
@@ -193,6 +209,7 @@ export default function PainCheckInModal({
             painLogs: mergedLogs,
             redFlag,
             notification: clinicianNotif,
+            autoMessage: offlineAutoMessage,
             savedLocally: true,
           });
         }

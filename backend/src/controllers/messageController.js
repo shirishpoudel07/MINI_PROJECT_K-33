@@ -1,6 +1,14 @@
 import prisma from '../prisma.js';
+import { touchDoctorActivity } from './doctorController.js';
 import { isDbConnectionError } from '../utils/dbFallback.js';
 import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
+
+export function buildPlayfulFirstInteractionReply(patientName = 'there', doctorName = 'Dr. Alex Vance') {
+  const firstName = String(patientName || 'there').trim().split(/\s+/)[0] || 'there';
+  const rawDoc = String(doctorName || 'Your Care Team').split(',')[0].trim();
+  const docShort = rawDoc || 'Your Care Team';
+  return `Hey ${firstName}! 👋 ${docShort} here — welcome to your recovery corner! Promise we won't make you do any superhero backflips today 😄 Tell me how you're feeling right now, and then the real rehab work begins!`;
+}
 
 export function generateDoctorReply(patientText, patientCondition = 'Rehabilitation') {
   const text = (patientText || '').toLowerCase();
@@ -27,6 +35,16 @@ export function generateDoctorReply(patientText, patientCondition = 'Rehabilitat
 }
 
 const activeAutoReplyTimers = new Map();
+
+export function cancelPatientAutoReplyTimer(patientId) {
+  if (!patientId) return;
+  const existingTimer = activeAutoReplyTimers.get(patientId);
+  if (existingTimer) {
+    clearTimeout(existingTimer.typingTimer);
+    clearTimeout(existingTimer.replyTimer);
+    activeAutoReplyTimers.delete(patientId);
+  }
+}
 
 export async function scheduleDoctorAutoReply(io, patientId, patientText, patientCondition) {
   if (!io || !patientId) return;
@@ -56,6 +74,7 @@ export async function scheduleDoctorAutoReply(io, patientId, patientText, patien
         sender: 'doctor'
       });
 
+      const patientObj = await prisma.patient.findUnique({ where: { id: patientId } });
       const replyText = generateDoctorReply(patientText, patientCondition);
 
       // Deduplication guard: do not create duplicate auto-replies within 6 seconds
@@ -85,7 +104,45 @@ export async function scheduleDoctorAutoReply(io, patientId, patientText, patien
       io.to(`patient-${patientId}`).emit('new_message', doctorMessage);
       io.to('therapist-room').emit('new_message', doctorMessage);
       io.emit('global_message', { patientId, message: doctorMessage });
+      if (patientObj) {
+        await touchDoctorActivity({
+          doctorId: patientObj.doctorId || patientObj.assignedDoctorId,
+          doctorName: patientObj.assignedDoctor,
+          patientId,
+          io,
+        });
+      }
     } catch (err) {
+      if (isDbConnectionError(err)) {
+        try {
+          const fallbackMsg = await mutateLocalStore((db) => {
+            const pat = db.patients.find((p) => p.id === patientId);
+            if (!pat) return null;
+            const replyText = generateDoctorReply(patientText, pat.condition || patientCondition);
+            const msg = {
+              id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              patientId,
+              sender: 'doctor',
+              sender_id: 'doctor',
+              receiver_id: patientId,
+              text: replyText,
+              message_text: replyText,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              createdAt: new Date().toISOString(),
+            };
+            pat.messages = [...(pat.messages || []), msg];
+            return msg;
+          });
+          if (fallbackMsg) {
+            io.to(`patient-${patientId}`).emit('new_message', fallbackMsg);
+            io.to('therapist-room').emit('new_message', fallbackMsg);
+            io.emit('global_message', { patientId, message: fallbackMsg });
+          }
+          return;
+        } catch {
+          // Ignore secondary fallback errors
+        }
+      }
       console.error('Error generating auto doctor reply:', err);
     }
   }, 2200);
@@ -115,7 +172,7 @@ export const getPatientMessages = async (req, res) => {
 export const sendMessage = async (req, res) => {
   try {
     const { id: patientId } = req.params;
-    const { sender = 'doctor', text, videoUrl = null, thumbnail = null, title = null } = req.body;
+    const { sender = 'doctor', text, videoUrl = null, thumbnail = null, title = null, doctorId = null, doctorName = null } = req.body;
 
     if (!text && !videoUrl) {
       return res.status(400).json({ error: 'Message text or video is required' });
@@ -147,6 +204,10 @@ export const sendMessage = async (req, res) => {
       }
     }
 
+    const existingDoctorCount = sender === 'patient'
+      ? await prisma.message.count({ where: { patientId, sender: 'doctor' } })
+      : 0;
+
     const message = await prisma.message.create({
       data: {
         id: messageId,
@@ -162,6 +223,7 @@ export const sendMessage = async (req, res) => {
 
     let notification = null;
     let patientObj = null;
+    let instantReply = null;
     if (sender === 'patient') {
       patientObj = await prisma.patient.findUnique({ where: { id: patientId } });
       if (patientObj) {
@@ -178,25 +240,53 @@ export const sendMessage = async (req, res) => {
             isUnread: true
           }
         });
+
+        // First interaction: instantly send playful welcome message from the doctor before real rehab work begins
+        if (existingDoctorCount === 0) {
+          const playfulText = buildPlayfulFirstInteractionReply(
+            patientObj.name,
+            patientObj.assignedDoctor || 'Dr. Alex Vance'
+          );
+          instantReply = await prisma.message.create({
+            data: {
+              id: `msg-welcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              patientId,
+              sender: 'doctor',
+              sender_id: 'doctor',
+              receiver_id: patientId,
+              text: playfulText,
+              message_text: playfulText,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            }
+          });
+        }
       }
     }
 
     const io = req.app.get('io');
+    if (sender === 'doctor') {
+      await touchDoctorActivity({ doctorId, doctorName, patientId, io });
+    }
     if (io) {
       io.to(`patient-${patientId}`).emit('new_message', message);
       io.to('therapist-room').emit('new_message', message);
       io.emit('global_message', { patientId, message });
+      if (instantReply) {
+        io.to(`patient-${patientId}`).emit('new_message', instantReply);
+        io.to('therapist-room').emit('new_message', instantReply);
+        io.emit('global_message', { patientId, message: instantReply });
+      }
       if (notification) {
         io.emit('new_notification', notification);
       }
 
-      // Automatically trigger real-time doctor response if sent by patient
-      if (sender === 'patient') {
+      // Subsequent patient interactions: real clinical guidance auto-reply
+      if (sender === 'patient' && !instantReply) {
         scheduleDoctorAutoReply(io, patientId, trimmedText, patientObj?.condition || 'Rehabilitation');
       }
     }
 
-    res.status(201).json(message);
+    res.status(201).json(instantReply ? { ...message, instantReply } : message);
   } catch (error) {
     if (isDbConnectionError(error)) {
       const { id: patientId } = req.params;
@@ -204,12 +294,13 @@ export const sendMessage = async (req, res) => {
       if (!text && !videoUrl) return res.status(400).json({ error: 'Message text or video is required' });
       const messageId = req.body.id || `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const trimmedText = (text || '').trim();
-      const message = await mutateLocalStore((db) => {
+      const result = await mutateLocalStore((db) => {
         const pat = db.patients.find((p) => p.id === patientId);
         if (!pat) return null;
         pat.messages = pat.messages || [];
         const existing = pat.messages.find((m) => m.id === messageId);
-        if (existing) return existing;
+        if (existing) return { created: existing, instantReply: null, condition: pat.condition };
+        const priorDoctorCount = pat.messages.filter((m) => m.sender === 'doctor' || m.sender_id === 'doctor').length;
         const created = {
           id: messageId,
           patientId,
@@ -225,16 +316,53 @@ export const sendMessage = async (req, res) => {
           createdAt: new Date().toISOString(),
         };
         pat.messages.push(created);
-        return created;
+
+        let instantReply = null;
+        if (sender === 'patient' && priorDoctorCount === 0) {
+          const playfulText = buildPlayfulFirstInteractionReply(
+            pat.name,
+            pat.assignedDoctor || 'Dr. Alex Vance'
+          );
+          instantReply = {
+            id: `msg-welcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            patientId,
+            sender: 'doctor',
+            sender_id: 'doctor',
+            receiver_id: patientId,
+            text: playfulText,
+            message_text: playfulText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            createdAt: new Date().toISOString(),
+          };
+          pat.messages.push(instantReply);
+        }
+
+        return { created, instantReply, condition: pat.condition || 'Rehabilitation' };
       });
-      if (!message) return res.status(404).json({ error: 'Patient not found' });
+      if (!result) return res.status(404).json({ error: 'Patient not found' });
+      const { created: message, instantReply, condition } = result;
       const io = req.app.get('io');
+      if (sender === 'doctor') {
+        await touchDoctorActivity({
+          doctorId: req.body?.doctorId,
+          doctorName: req.body?.doctorName,
+          patientId,
+          io,
+        });
+      }
       if (io) {
         io.to(`patient-${patientId}`).emit('new_message', message);
         io.to('therapist-room').emit('new_message', message);
         io.emit('global_message', { patientId, message });
+        if (instantReply) {
+          io.to(`patient-${patientId}`).emit('new_message', instantReply);
+          io.to('therapist-room').emit('new_message', instantReply);
+          io.emit('global_message', { patientId, message: instantReply });
+        } else if (sender === 'patient') {
+          scheduleDoctorAutoReply(io, patientId, trimmedText, condition);
+        }
       }
-      return res.status(201).json(message);
+      return res.status(201).json(instantReply ? { ...message, instantReply } : message);
     }
     console.error('Error sending message:', error);
     res.status(500).json({ error: 'Failed to send message' });

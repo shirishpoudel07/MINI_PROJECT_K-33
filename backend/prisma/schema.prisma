@@ -8,22 +8,27 @@ generator client {
 }
 
 model Doctor {
-  id             String   @id
+  id             String    @id
   name           String
   shortName      String?
-  email          String   @unique
+  email          String    @unique
   passwordHash   String?
-  pin            String   @default("1234")
-  role           String   @default("doctor")
+  pin            String    @default("")
+  role           String    @default("doctor")
   specialization String
+  specialty      String    @default("General Upper-Body")
   license        String
   title          String?
   department     String?
   clinic         String?
   avatar         String?
-  status         String   @default("active")
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  status         String    @default("active")
+  isActive       Boolean   @default(true)
+  lastActiveAt   DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  patients       Patient[]
 }
 
 model Patient {
@@ -31,17 +36,21 @@ model Patient {
   name              String
   email             String?        @unique
   passwordHash      String?
-  pin               String         @default("1234")
+  pin               String         @default("")
+  problem           String         @default("")
   condition         String
   assignedDoctor    String?
   assignedDoctorId  String?
+  doctorId          String?
   status            String         @default("active")
+  isActive          Boolean        @default(true)
   medicalReport     String?
   adherenceScore    Int            @default(0)
   consistencyStreak Int            @default(0)
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
 
+  doctor            Doctor?        @relation(fields: [doctorId], references: [id], onDelete: SetNull)
   activeVideos      Assignment[]
   messages          Message[]
   progressData      Progress[]

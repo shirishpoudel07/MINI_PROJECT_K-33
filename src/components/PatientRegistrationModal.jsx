@@ -63,8 +63,20 @@ function buildRegistrationPayload({
   const now = Date.now();
   const patientId = `p${now}`;
   const readableTime = new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const docShort = String(assignedDoctor || 'Alex Vance').split(',')[0].replace(/^dr\.?\s+/i, '').trim() || 'Alex Vance';
+  const defaultWelcomeMsg = {
+    id: `msg-welcome-${patientId}-${now}`,
+    patientId,
+    sender: 'doctor',
+    sender_id: assignedDoctorId || 'doctor',
+    receiver_id: patientId,
+    text: `Hello ${fullName.trim()}, I'm Dr. ${docShort}. I've reviewed your ${condition.trim()} intake and will allocate your upper-body tele-rehab exercises shortly. Let me know how you're feeling today.`,
+    message_text: `Hello ${fullName.trim()}, I'm Dr. ${docShort}. I've reviewed your ${condition.trim()} intake and will allocate your upper-body tele-rehab exercises shortly. Let me know how you're feeling today.`,
+    timestamp: readableTime,
+  };
   const initialMessages = uploadedFile
     ? [
+        defaultWelcomeMsg,
         {
           id: `m_report_${now + 1}`,
           sender: 'patient',
@@ -74,7 +86,7 @@ function buildRegistrationPayload({
           timestamp: readableTime,
         },
       ]
-    : [];
+    : [defaultWelcomeMsg];
 
   return {
     id: patientId,

@@ -45,13 +45,18 @@ async function isPortOpen(port) {
   return false;
 }
 
-async function waitForPort(port, maxWaitMs = 5000) {
+async function waitForBackendReady(port, maxWaitMs = 8000) {
   const started = Date.now();
   while (Date.now() - started < maxWaitMs) {
-    if (await isPortOpen(port)) return true;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (res.ok) return true;
+    } catch {
+      // Backend still booting
+    }
     await new Promise((r) => setTimeout(r, 150));
   }
-  return false;
+  return await isPortOpen(port);
 }
 
 let backendProc = null;
@@ -76,7 +81,7 @@ async function main() {
     console.log(`[virtuheal-dev] Backend already listening on http://127.0.0.1:${BACKEND_PORT}`);
   } else {
     console.log(`[virtuheal-dev] Starting Express backend on http://127.0.0.1:${BACKEND_PORT}...`);
-    backendProc = spawn(process.execPath, ['--watch', 'src/server.js'], {
+    backendProc = spawn(process.execPath, ['--watch-path=src', 'src/server.js'], {
       cwd: backendDir,
       stdio: 'inherit',
       env: process.env,
@@ -86,7 +91,7 @@ async function main() {
         console.error(`[virtuheal-dev] Backend exited with code ${code}`);
       }
     });
-    await waitForPort(BACKEND_PORT, 5000);
+    await waitForBackendReady(BACKEND_PORT, 8000);
   }
 
   viteProc = spawn(process.execPath, [viteBin, ...process.argv.slice(2)], {

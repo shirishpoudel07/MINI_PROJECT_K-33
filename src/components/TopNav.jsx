@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import DoctorProfileModal from './DoctorProfileModal';
 import DoctorPainInspectionModal from './DoctorPainInspectionModal';
-import { fetchNotifications, markNotificationRead, markAllNotificationsRead, getSocket } from '../api/client';
+import { fetchNotifications, markNotificationRead, markAllNotificationsRead, respondToPainLog, getSocket } from '../api/client';
 import {
   PAIN_NOTIFICATION_EVENT,
   getStoredDoctorNotifications,
@@ -36,6 +36,7 @@ import {
   parsePainNotification,
   normalizePatientId,
 } from '../utils/painAnalytics';
+import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 
 export default function TopNav({ 
   authRole = 'patient', // 'patient' | 'doctor'
@@ -64,6 +65,8 @@ export default function TopNav({
   );
   const [notificationFilter, setNotificationFilter] = useState('all'); // 'all' | 'unread' | 'alert'
   const [inspectedPainNotification, setInspectedPainNotification] = useState(null);
+  const [livePainPopup, setLivePainPopup] = useState(null);
+  const autoShownPainPopupRef = useRef(false);
 
   const notificationsRef = useRef(null);
   const searchRef = useRef(null);
@@ -97,6 +100,7 @@ export default function TopNav({
         setIsMobileMenuOpen(false);
         setIsDoctorMenuOpen(false);
         setInspectedPainNotification(null);
+        setLivePainPopup(null);
       }
     };
 
@@ -126,6 +130,18 @@ export default function TopNav({
         );
         saveStoredDoctorNotifications(merged);
         setNotifications(merged);
+
+        if (!autoShownPainPopupRef.current) {
+          const urgentPain = merged.find((n) => {
+            if (!n?.isUnread) return false;
+            const pm = parsePainNotification(n);
+            return pm.isPainNotification && (pm.highPriority || pm.severity >= 7);
+          });
+          if (urgentPain) {
+            autoShownPainPopupRef.current = true;
+            setLivePainPopup({ ...urgentPain, ...parsePainNotification(urgentPain) });
+          }
+        }
       })
       .catch(() => { });
     return () => { isMounted = false; };
@@ -143,6 +159,10 @@ export default function TopNav({
         saveStoredDoctorNotifications(next);
         return next;
       });
+      const painMeta = parsePainNotification(newNotif);
+      if (painMeta.isPainNotification) {
+        setLivePainPopup({ ...newNotif, ...painMeta });
+      }
     };
 
     const handleNotificationRead = (readNotif) => {
@@ -192,7 +212,19 @@ export default function TopNav({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const unreadCount = notifications.filter(n => n.isUnread).length;
+  const assignedPatientIds = new Set(
+    (Array.isArray(patients) ? patients : [])
+      .filter((p) => p && (!currentDoctor || isPatientAssignedToDoctor(p, currentDoctor)))
+      .map((p) => normalizePatientId(p.id))
+  );
+  const scopedNotifications =
+    authRole === 'doctor' && currentDoctor && patients.length > 0
+      ? notifications.filter(
+          (n) => !n?.patientId || assignedPatientIds.has(normalizePatientId(n.patientId))
+        )
+      : notifications;
+
+  const unreadCount = scopedNotifications.filter(n => n.isUnread).length;
 
   const markAllAsRead = async () => {
     setNotifications(prev => {
@@ -201,7 +233,10 @@ export default function TopNav({
       return next;
     });
     try {
-      await markAllNotificationsRead({ audience: 'doctor' });
+      await markAllNotificationsRead({
+        audience: 'doctor',
+        doctorId: currentDoctor?.id || null,
+      });
     } catch {
       // Offline fallback: notifications state updated locally
     }
@@ -214,7 +249,10 @@ export default function TopNav({
       return next;
     });
     try {
-      await markNotificationRead(id);
+      await markNotificationRead(id, {
+        doctorId: currentDoctor?.id || null,
+        doctorName: currentDoctor?.name || null,
+      });
     } catch {
       // Offline fallback: notification state updated locally
     }
@@ -238,7 +276,17 @@ export default function TopNav({
     );
     if (nextReviewed) {
       try {
-        await markNotificationRead(notification.id);
+        await markNotificationRead(notification.id, {
+          doctorId: currentDoctor?.id || null,
+          doctorName: currentDoctor?.name || null,
+        });
+        if (notification.painLogId) {
+          await respondToPainLog(notification.painLogId, {
+            doctorId: currentDoctor?.id || null,
+            doctorName: currentDoctor?.name || null,
+            markNotificationId: notification.id,
+          }).catch(() => {});
+        }
       } catch {
         // Persist reviewed state locally when offline
       }
@@ -276,11 +324,11 @@ export default function TopNav({
     setIsNotificationsOpen(false);
   };
 
-  const filteredNotifications = notifications.filter(item => {
+  const filteredNotifications = scopedNotifications.filter(item => {
     if (notificationFilter === 'unread') return item.isUnread;
     if (notificationFilter === 'alert') {
       const painMeta = parsePainNotification(item);
-      return item.type === 'alert' || item.type === 'adherence' || painMeta.highPriority;
+      return item.type === 'alert' || item.type === 'adherence' || painMeta.highPriority || painMeta.severity >= 7;
     }
     return true;
   });
@@ -561,7 +609,7 @@ export default function TopNav({
                               : 'text-slate-500 hover:bg-slate-100'
                           }`}
                         >
-                          All ({notifications.length})
+                          All ({scopedNotifications.length})
                         </button>
                         <button
                           type="button"
@@ -1185,6 +1233,61 @@ export default function TopNav({
         doctor={currentDoctor}
         onLogout={onLogout}
       />
+
+      {/* Doctor Live Pain Log Popup (Access Pain Log strictly from Notification) */}
+      {authRole === 'doctor' && livePainPopup && (
+        <div
+          className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white/95 backdrop-blur-2xl rounded-2xl border border-rose-200 shadow-[0_20px_50px_rgba(225,29,72,0.18)] p-4 space-y-2.5 animate-slide-up"
+          role="alert"
+        >
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0">
+                <HeartPulse size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs font-black text-slate-900 truncate">
+                    {livePainPopup.patientName || 'Patient'} &bull; Pain Log
+                  </span>
+                  {livePainPopup.highPriority && (
+                    <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-rose-600 text-white uppercase">
+                      High Priority
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] font-bold text-rose-700 mt-0.5">
+                  {livePainPopup.sensation || 'Pain'} &middot; {livePainPopup.severity || 5}/10
+                </p>
+                <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">
+                  {livePainPopup.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLivePainPopup(null)}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              aria-label="Dismiss pain alert popup"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                const target = livePainPopup;
+                setLivePainPopup(null);
+                handleNotificationClick(target);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+            >
+              Inspect Pain Map &amp; Chart
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Interactive Pain Notification Inspection Drawer / Modal */}
       {inspectedPainNotification && (

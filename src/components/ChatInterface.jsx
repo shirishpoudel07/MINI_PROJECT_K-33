@@ -229,11 +229,29 @@ export default function ChatInterface({
       }
     };
 
+    const handleChatCleared = (payload) => {
+      const pid = payload?.patientId || payload?.id;
+      if (pid !== patient.id) return;
+      const nextMessages = Array.isArray(payload?.messages)
+        ? payload.messages
+        : payload?.welcomeMessage
+          ? [payload.welcomeMessage]
+          : [];
+      setLiveMessagesByPatient((prev) => ({
+        ...prev,
+        [patient.id]: nextMessages,
+      }));
+      if (onUpdatePatient) {
+        onUpdatePatient((p) => (p && p.id === patient.id ? { ...p, messages: nextMessages } : p));
+      }
+    };
+
     socket.on('user_typing', handleUserTyping);
     socket.on('user_stop_typing', handleUserStopTyping);
     socket.on('new_message', handleIncoming);
     socket.on('global_message', handleGlobal);
     socket.on('video_assigned', handleVideoAssigned);
+    socket.on('chat_cleared', handleChatCleared);
 
     return () => {
       socket.off('user_typing', handleUserTyping);
@@ -241,6 +259,7 @@ export default function ChatInterface({
       socket.off('new_message', handleIncoming);
       socket.off('global_message', handleGlobal);
       socket.off('video_assigned', handleVideoAssigned);
+      socket.off('chat_cleared', handleChatCleared);
     };
   }, [patient?.id, onUpdatePatient]);
 

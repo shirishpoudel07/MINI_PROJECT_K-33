@@ -23,10 +23,11 @@ export const FRAME_MIN_BOUND = 0.02;
 export const FRAME_MAX_BOUND = 0.98;
 
 export const HUD_COLORS = {
-  GOOD: '#10B981',    // Mint/Teal
-  WARNING: '#F59E0B', // Amber
-  ERROR: '#EF4444',   // Coral/Red
-  NEUTRAL: '#94A3B8', // Slate
+  GOOD: '#15803D',       // Dark OpenCV Green (Optimal alignment / Target reached)
+  WARNING: '#CA8A04',    // Dark OpenCV Yellow/Amber (Active lift transition / Hold caution)
+  ERROR: '#DC2626',      // Dark OpenCV Red (Form compensation / Jerky tempo / Out of frame)
+  JOINT_DOT: '#EF4444',  // Solid Red anatomical joint node
+  NEUTRAL: '#475569',    // Slate
 };
 
 export const LEGACY_GYM_OR_DEPRECATED_YOUTUBE_IDS = new Set([

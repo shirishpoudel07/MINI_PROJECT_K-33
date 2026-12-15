@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword } from './password.js';
 import { getDoctorSeedPin, getPatientSeedPin } from './dbFallback.js';
 import { INITIAL_HOSPITAL_DOCTORS } from '../controllers/doctorController.js';
-import { DEFAULT_CLINICAL_EXERCISES, VERIFIED_VIDEO_CATALOG } from '../controllers/videoController.js';
+import { VERIFIED_VIDEO_CATALOG } from '../controllers/videoController.js';
+import { buildDoctorWelcomeMessage } from '../controllers/patientController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,11 +17,20 @@ function buildInitialStore() {
   const doctorPin = getDoctorSeedPin();
   const patientPin = getPatientSeedPin();
   const now = new Date().toISOString();
+  const defaultDoc = INITIAL_HOSPITAL_DOCTORS[0];
+  const initialWelcomeMsg = buildDoctorWelcomeMessage(
+    'p1',
+    'Shirish Poudel',
+    'Shoulder Rehab',
+    defaultDoc
+  );
 
   return {
     doctors: INITIAL_HOSPITAL_DOCTORS.map((d) => ({
       ...d,
       pin: '',
+      isActive: true,
+      lastActiveAt: null,
       passwordHash: doctorPin ? hashPassword(doctorPin) : null,
       createdAt: now,
     })),
@@ -31,29 +41,18 @@ function buildInitialStore() {
         email: 'shirish.poudel@virtuheal.patient',
         pin: '',
         passwordHash: patientPin ? hashPassword(patientPin) : null,
+        problem: 'Shoulder Rehab',
         condition: 'Upper-Body Shoulder & Elbow Tele-Rehab',
         assignedDoctor: 'Dr. Alex Vance, PT, DPT, PhD',
         assignedDoctorId: 'doc_1',
+        doctorId: 'doc_1',
         status: 'active',
+        isActive: true,
         adherenceScore: 0,
         consistencyStreak: 0,
         medicalReport: null,
-        activeVideos: DEFAULT_CLINICAL_EXERCISES.map((v, idx) => ({
-          id: v.id,
-          videoId: v.id,
-          title: v.title,
-          duration: v.duration,
-          thumbnail: v.thumbnail,
-          videoUrl: v.videoUrl,
-          sets: v.defaultSets,
-          reps: v.defaultReps,
-          notes: v.instructions,
-          dateAssigned: '2026-11-18',
-          status: 'active',
-          createdAt: new Date(1700000000000 + idx * 100).toISOString(),
-          video: { id: v.id, trackerProfile: v.trackerProfile || v.id },
-        })),
-        messages: [],
+        activeVideos: [],
+        messages: [initialWelcomeMsg],
         exerciseLogs: [],
         painLogs: [],
         createdAt: now,

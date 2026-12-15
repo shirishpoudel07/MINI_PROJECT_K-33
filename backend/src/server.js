@@ -15,6 +15,7 @@ import painRoutes from './routes/painRoutes.js';
 import { UPLOADS_DIR } from './controllers/adminController.js';
 import prisma from './prisma.js';
 import { scheduleDoctorAutoReply } from './controllers/messageController.js';
+import { touchDoctorActivity } from './controllers/doctorController.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -101,8 +102,16 @@ io.on('connection', (socket) => {
       io.to('therapist-room').emit('new_message', savedMessage);
       io.emit('global_message', { patientId, message: savedMessage });
 
-      // 3. Create real clinical notification if patient messages therapist
-      if (senderId !== 'doctor') {
+      // 3. Stamp doctor activity when a clinician sends a live Socket.io message
+      if (senderId === 'doctor') {
+        await touchDoctorActivity({
+          doctorId: data.doctorId || null,
+          doctorName: data.doctorName || null,
+          patientId,
+          io,
+        });
+      } else {
+        // Create real clinical notification if patient messages therapist
         const patient = await prisma.patient.findUnique({ where: { id: patientId } });
         if (patient) {
           const notification = await prisma.notification.create({
@@ -193,9 +202,21 @@ app.use((err, req, res, _next) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const MAX_BIND_RETRIES = 6;
+let bindAttempts = 0;
+let isShuttingDown = false;
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
+    if (!isShuttingDown && bindAttempts < MAX_BIND_RETRIES) {
+      bindAttempts += 1;
+      setTimeout(() => {
+        if (!isShuttingDown) {
+          server.listen(PORT);
+        }
+      }, 250);
+      return;
+    }
     console.error(`\n❌ [PORT IN USE] Port ${PORT} is already in use by another process.`);
     console.error(`👉 VirtuHeal API Server is already running on port ${PORT}.`);
     console.error(`   To free port ${PORT} on Windows, close the other terminal or run:`);
@@ -207,18 +228,35 @@ server.on('error', (err) => {
   }
 });
 
-server.listen(PORT, () => {
+server.on('listening', () => {
   console.log(`🚀 VirtuHeal API Server is running on http://localhost:${PORT}`);
 });
 
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+server.listen(PORT);
+
 function gracefulShutdown() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
   try {
     io.close();
   } catch { }
-  server.close(() => {
+  try {
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => {
+      try {
+        if (typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections();
+        }
+      } catch { }
+      process.exit(0);
+    }, 150).unref();
+  } catch {
     process.exit(0);
-  });
-  setTimeout(() => process.exit(0), 500).unref();
+  }
 }
 
 process.on('SIGINT', gracefulShutdown);

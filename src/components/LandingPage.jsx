@@ -19,8 +19,9 @@ import {
   HeartPulse,
   Eye,
   EyeOff,
+  User,
 } from 'lucide-react';
-import { loginPatient } from '../api/client';
+import { loginPatient, setSessionToken } from '../api/client';
 import HospitalStaffPortalModal from './HospitalStaffPortalModal';
 import AuraBackground from './AuraBackground';
 
@@ -351,8 +352,9 @@ export default function LandingPage({
   const [patLoginPin, setPatLoginPin] = useState('');
   const [showLoginPin, setShowLoginPin] = useState(false);
   const [patLoginError, setPatLoginError] = useState('');
+  const [patLoginSubmitting, setPatLoginSubmitting] = useState(false);
 
-  const activeDoctors = verifiedDoctors.filter((d) => d.status !== 'suspended');
+  const activeDoctors = verifiedDoctors.filter((d) => d.status !== 'suspended' && d.isActive !== false);
 
   // Inquiry Form State
   const [contactName, setContactName] = useState('');
@@ -379,6 +381,22 @@ export default function LandingPage({
     }
   };
 
+  const formatAuthError = (err, fallbackMessage) => {
+    const msg = (err?.message || '').toLowerCase();
+    if (typeof err?.status === 'number' && err.status < 500) {
+      return err.message || fallbackMessage;
+    }
+    if (
+      msg.includes('failed to fetch') ||
+      msg.includes('network') ||
+      msg.includes('econnrefused') ||
+      err?.status >= 500
+    ) {
+      return 'Unable to reach authentication server. Please verify the backend service is running.';
+    }
+    return err?.message || fallbackMessage;
+  };
+
   const handlePatientSignInSubmit = async (e) => {
     e.preventDefault();
     setPatLoginError('');
@@ -394,27 +412,19 @@ export default function LandingPage({
       return;
     }
 
+    setPatLoginSubmitting(true);
     try {
       const res = await loginPatient({ identifier: query, password: enteredSecret });
+      if (res?.token) setSessionToken(res.token);
       if (res?.patient) {
         onPatientLogin(res.patient.id, res.patient);
         return;
       }
       setPatLoginError('Authentication failed. Please check your credentials.');
     } catch (err) {
-      const msg = (err.message || '').toLowerCase();
-      if (typeof err.status === 'number' && err.status < 500) {
-        setPatLoginError(err.message || 'Incorrect Patient Password or PIN.');
-      } else if (
-        msg.includes('failed to fetch') ||
-        msg.includes('network') ||
-        msg.includes('econnrefused') ||
-        err.status >= 500
-      ) {
-        setPatLoginError('Unable to reach authentication server. Please verify the backend service is running.');
-      } else {
-        setPatLoginError(err.message || 'Incorrect Patient Password or PIN.');
-      }
+      setPatLoginError(formatAuthError(err, 'Incorrect Patient Password or PIN.'));
+    } finally {
+      setPatLoginSubmitting(false);
     }
   };
 
@@ -545,10 +555,10 @@ export default function LandingPage({
                 ))}
               </nav>
 
-              <div className="pt-2 border-t border-slate-200/70 text-xs font-bold">
+              <div className="pt-2 border-t border-slate-200/70 text-xs font-bold flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={() => navigateToPatientPortal('signin')}
+                  onClick={() => navigateToPatientPortal()}
                   className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <KeyRound size={13} />
@@ -588,24 +598,16 @@ export default function LandingPage({
                 flexion mobility with live webcam joint tracking and clinician-synced pain alerts.
               </p>
 
-              {/* Primary CTAs — NO Google Sign-In */}
+              {/* Primary CTA — NO Google Sign-In */}
               <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 pt-1">
                 <button
                   type="button"
                   onClick={() => navigateToPatientPortal()}
-                  className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-bold text-sm shadow-lg shadow-sky-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+                  className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-bold text-sm shadow-lg shadow-sky-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
                   id="hero-start-cta"
                 >
                   <span>Patient Login</span>
                   <ArrowRight size={16} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => scrollToSection('how-it-works')}
-                  className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-white/75 hover:bg-white backdrop-blur-xl text-slate-800 border border-white/90 hover:border-sky-300 font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
-                >
-                  <span>How It Works</span>
                 </button>
               </div>
 
@@ -901,7 +903,7 @@ export default function LandingPage({
             </div>
           </div>
 
-          <div className="max-w-xl mx-auto w-full space-y-6 relative z-10">
+          <div className="max-w-lg mx-auto w-full space-y-6 relative z-10">
             <div className="text-center space-y-3">
               <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-extrabold uppercase tracking-[0.16em] bg-white text-sky-800 border border-sky-200/80 shadow-sm">
                 <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
@@ -914,23 +916,23 @@ export default function LandingPage({
                 </span>
               </h2>
               <p className="text-slate-600 text-sm sm:text-[15px] leading-relaxed max-w-md mx-auto">
-                Sign in with the Medical ID and Access PIN provisioned by your hospital care team.
+                Sign in with your Medical ID, email, or PIN provisioned by Hospital Administration.
               </p>
             </div>
 
-            <div className="rounded-2xl border border-slate-200/90 bg-white shadow-[0_24px_55px_-14px_rgba(14,116,144,0.14)] overflow-hidden">
+            <div className="rounded-3xl border border-sky-200/80 bg-white shadow-[0_28px_65px_-16px_rgba(14,116,144,0.16)] overflow-hidden">
               {/* Card Header */}
-              <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 bg-gradient-to-r from-sky-50/60 via-white to-cyan-50/40 flex items-center justify-between gap-3">
+              <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 bg-gradient-to-r from-sky-50/70 via-white to-cyan-50/50 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-600/20 shrink-0">
-                    <KeyRound size={18} />
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-600/20 shrink-0">
+                    <KeyRound size={19} />
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                       Patient Sign In
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5 truncate">
-                      Resume your prescribed upper-body sessions &amp; check-ins.
+                      Resume your prescribed upper-body sessions &amp; pain check-ins.
                     </p>
                   </div>
                 </div>
@@ -940,7 +942,7 @@ export default function LandingPage({
                 </span>
               </div>
 
-              <div className="p-6 sm:p-8">
+              <div className="p-6 sm:p-8 pt-6">
                 <form onSubmit={handlePatientSignInSubmit} className="space-y-4">
                   {patLoginError && (
                     <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
@@ -952,26 +954,30 @@ export default function LandingPage({
                     <label className="text-xs font-semibold text-slate-700 block mb-1.5">
                       Medical ID, Email, or Full Name
                     </label>
-                    <input
-                      type="text"
-                      value={patLoginId}
-                      onChange={(e) => setPatLoginId(e.target.value)}
-                      placeholder="Enter your Medical ID, email, or full name"
-                      className="w-full h-11 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
-                    />
+                    <div className="relative">
+                      <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={patLoginId}
+                        onChange={(e) => setPatLoginId(e.target.value)}
+                        placeholder="Enter your Medical ID, email, or full name"
+                        className="w-full h-11 rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-all"
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                      Access PIN
+                      Access PIN or Password
                     </label>
                     <div className="relative">
+                      <KeyRound size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                       <input
                         type={showLoginPin ? 'text' : 'password'}
                         value={patLoginPin}
                         onChange={(e) => setPatLoginPin(e.target.value)}
                         placeholder="Enter your access PIN or password"
-                        className="w-full h-11 rounded-xl border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 font-mono tracking-widest focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-colors"
+                        className="w-full h-11 rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 font-mono tracking-widest focus:bg-white focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 transition-all"
                       />
                       <button
                         type="button"
@@ -986,14 +992,15 @@ export default function LandingPage({
 
                   <button
                     type="submit"
-                    className="w-full h-11 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer mt-1"
+                    disabled={patLoginSubmitting}
+                    className="w-full h-11 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 disabled:opacity-60 text-white font-bold text-sm shadow-md shadow-sky-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer mt-1 active:scale-[0.99]"
                   >
-                    <span>Continue to Patient Portal</span>
+                    <span>{patLoginSubmitting ? 'Signing in...' : 'Continue to Patient Portal'}</span>
                     <ArrowRight size={15} />
                   </button>
 
-                  <p className="text-center text-xs text-slate-500 pt-1">
-                    Patient accounts are provisioned by Hospital Administration.
+                  <p className="text-center text-[11px] text-slate-500 pt-1">
+                    Patient profiles &amp; doctor allocations are managed by Hospital Administration.
                   </p>
                 </form>
               </div>

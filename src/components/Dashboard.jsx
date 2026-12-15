@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { AlertCircle, Clock, CheckCircle2, MessageSquare, Video, Calendar, ArrowRight, Activity, Users, TrendingUp, PlayCircle, Stethoscope, LogOut } from 'lucide-react';
+import { AlertCircle, Clock, CheckCircle2, MessageSquare, Video, Calendar, ArrowRight, Activity, Users, TrendingUp, PlayCircle, Stethoscope, LogOut, HeartPulse } from 'lucide-react';
 import { fetchDashboardSummary } from '../api/client';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 import { computePatientAnalytics, toLocalDateKey } from '../utils/workoutAnalytics';
+import { evaluatePainRedFlags, getStoredPainLogs, buildPainNotificationFromLogs } from '../utils/painAnalytics';
 import { resolveClinicalMediaForExercise } from '../data/verifiedExercises';
 import { getStoredVideoLibrary } from '../utils/adminStore';
+import DoctorPainInspectionModal from './DoctorPainInspectionModal';
 
 export default function Dashboard({ 
   patients = [], 
@@ -16,6 +18,7 @@ export default function Dashboard({
 }) {
   const [isPlayingVideo, setIsPlayingVideo] = useState(false);
   const [dbSummary, setDbSummary] = useState(null);
+  const [inspectedPainItem, setInspectedPainItem] = useState(null);
 
   useEffect(() => {
     fetchDashboardSummary()
@@ -30,32 +33,67 @@ export default function Dashboard({
   const cohortWithAnalytics = activeCohort.map(p => ({
     patient: p,
     analytics: computePatientAnalytics(p),
+    painLogs: getStoredPainLogs(p.id, Array.isArray(p.painLogs) ? p.painLogs : []),
   }));
   const totalPatients = activeCohort.length;
   const avgAdherence = totalPatients > 0
     ? Math.round(cohortWithAnalytics.reduce((sum, item) => sum + (item?.analytics?.consistencyPct ?? 0), 0) / totalPatients)
     : 0;
 
-  // Real items needing clinician attention strictly from workout consistency & unread messages
+  // Real items needing clinician action strictly from high-rated pain logs, 0 consistency/streak, low adherence & unread messages
   const realAttentionItems = [];
-  cohortWithAnalytics.forEach(({ patient: p, analytics }) => {
-    if (analytics?.hasLogs && analytics.consistencyPct < 50) {
+  cohortWithAnalytics.forEach(({ patient: p, analytics, painLogs }) => {
+    const redFlag = evaluatePainRedFlags(painLogs);
+    const highPainLog = painLogs.find((l) => Number(l?.severity) >= 7) || redFlag.triggeringLog || null;
+    if (redFlag.isRedFlag || highPainLog) {
+      const targetLog = highPainLog || painLogs[0];
+      const notifPreview = buildPainNotificationFromLogs([targetLog], p);
       realAttentionItems.push({
         id: p.id,
+        patient: p,
         name: p.name,
-        reason: `Low Weekly Consistency (${analytics.consistencyPct}%) - Missed protocol days`,
-        time: 'Needs Follow-up',
-        type: 'alert'
+        reason: `High Pain Alert: ${targetLog?.sensation || 'Pain'} (${targetLog?.severity || 7}/10) — Click to inspect pain map`,
+        time: 'High Priority',
+        badge: 'High Pain',
+        type: 'pain',
+        painNotification: notifPreview ? { ...notifPreview, highPriority: true, isPainNotification: true } : null,
       });
     }
+
+    const consistency = analytics?.consistencyPct ?? 0;
+    const streak = analytics?.streak ?? 0;
+    if (consistency === 0 || streak === 0) {
+      realAttentionItems.push({
+        id: p.id,
+        patient: p,
+        name: p.name,
+        reason: `${consistency}% Consistency • ${streak}d Streak — Needs follow-up & activation`,
+        time: 'Needs Action',
+        badge: 'Needs Action',
+        type: 'alert',
+      });
+    } else if (consistency < 50) {
+      realAttentionItems.push({
+        id: p.id,
+        patient: p,
+        name: p.name,
+        reason: `Low Weekly Consistency (${consistency}% • ${streak}d Streak) — Missed protocol days`,
+        time: 'Needs Action',
+        badge: 'Needs Action',
+        type: 'alert',
+      });
+    }
+
     const lastMsg = p?.messages?.[p.messages.length - 1];
     if (lastMsg && lastMsg.sender === 'patient') {
       realAttentionItems.push({
         id: p.id,
+        patient: p,
         name: p.name,
         reason: `Patient Message: "${lastMsg.text?.slice(0, 45) || 'Question'}..."`,
         time: lastMsg.timestamp || 'Today',
-        type: 'message'
+        badge: 'Message',
+        type: 'message',
       });
     }
   });
@@ -63,7 +101,7 @@ export default function Dashboard({
   const primaryPatient = activeCohort[0] || null;
   const primaryName = primaryPatient?.name || (totalPatients === 0 ? 'No Assigned Patients' : 'Cohort');
 
-  const needsAttention = realAttentionItems.slice(0, 5);
+  const needsAttention = realAttentionItems.slice(0, 8);
 
   const todaySchedule = dbSummary?.todaySchedule?.length > 0 ? dbSummary.todaySchedule : [];
 
@@ -196,10 +234,10 @@ export default function Dashboard({
                     <AlertCircle className="text-rose-500 w-4 h-4 relative z-10" />
                     <span className="absolute inset-0 bg-rose-400 rounded-full blur-md opacity-40 animate-pulse"></span>
                   </div>
-                  <h2 className="text-base font-bold text-slate-800 tracking-tight">Needs Attention</h2>
+                  <h2 className="text-base font-bold text-slate-800 tracking-tight">Needs Action</h2>
                 </div>
                 <span className="bg-rose-100 text-rose-700 text-[11px] font-bold px-2.5 py-0.5 rounded-full shadow-2xs">
-                  {needsAttention.length} Items
+                  {needsAttention.length} Action{needsAttention.length === 1 ? '' : 's'}
                 </span>
               </div>
               
@@ -214,21 +252,42 @@ export default function Dashboard({
                   needsAttention.map((item, idx) => (
                   <li key={idx} 
                       className="p-4 hover:bg-white/60 transition-all flex items-center justify-between group cursor-pointer" 
-                      onClick={() => onNavigate('patients', item.id)}>
+                      onClick={() => {
+                        if (item.type === 'pain' && item.painNotification) {
+                          setInspectedPainItem({ notification: item.painNotification, patient: item.patient });
+                        } else {
+                          onNavigate('patients', item.id);
+                        }
+                      }}>
                     <div className="flex items-center space-x-3.5">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-transform group-hover:scale-105 group-hover:-rotate-3 ${item.type === 'message' ? 'bg-gradient-to-br from-blue-100 to-blue-200 text-blue-600 border border-blue-200' : 'bg-gradient-to-br from-rose-100 to-rose-200 text-rose-600 border border-rose-200'}`}>
-                        {item.type === 'message' ? <MessageSquare size={17} /> : <AlertCircle size={17} />}
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-transform group-hover:scale-105 group-hover:-rotate-3 ${
+                        item.type === 'message'
+                          ? 'bg-gradient-to-br from-blue-100 to-blue-200 text-blue-600 border border-blue-200'
+                          : 'bg-gradient-to-br from-rose-100 to-rose-200 text-rose-600 border border-rose-200'
+                      }`}>
+                        {item.type === 'message' ? <MessageSquare size={17} /> : item.type === 'pain' ? <HeartPulse size={17} /> : <AlertCircle size={17} />}
                       </div>
                       <div>
-                        <p className="text-sm font-bold text-slate-800 group-hover:text-sky-600 transition-colors">{item.name}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-bold text-slate-800 group-hover:text-sky-600 transition-colors">{item.name}</p>
+                          {item.badge && (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              item.type === 'message'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                            }`}>
+                              {item.badge}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs font-medium text-slate-500 mt-0.5">{item.reason}</p>
                       </div>
                     </div>
-                    <div className="text-right flex flex-col items-end">
-                      <span className="text-[11px] text-slate-400 font-semibold bg-slate-100/80 px-2 py-0.5 rounded-md">{item.time}</span>
+                    <div className="text-right flex flex-col items-end shrink-0">
+                      <span className="text-[11px] text-slate-500 font-bold bg-slate-100/80 px-2 py-0.5 rounded-md">{item.time}</span>
                       <div className="mt-1.5 opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300">
                         <span className="text-xs text-sky-600 font-bold flex items-center bg-sky-50 px-2.5 py-0.5 rounded-full">
-                          Review <ArrowRight size={12} className="ml-1" />
+                          {item.type === 'pain' ? 'Inspect Pain' : 'Take Action'} <ArrowRight size={12} className="ml-1" />
                         </span>
                       </div>
                     </div>
@@ -404,6 +463,24 @@ export default function Dashboard({
 
         </div>
       </div>
+
+      {inspectedPainItem?.notification && (
+        <DoctorPainInspectionModal
+          notification={inspectedPainItem.notification}
+          patient={inspectedPainItem.patient}
+          onClose={() => setInspectedPainItem(null)}
+          onMessagePatient={() => {
+            const pid = inspectedPainItem.patient?.id;
+            setInspectedPainItem(null);
+            if (pid) onNavigate('patients', pid);
+          }}
+          onAdjustExercisePlan={() => {
+            const pid = inspectedPainItem.patient?.id;
+            setInspectedPainItem(null);
+            if (pid) onNavigate('patients', pid);
+          }}
+        />
+      )}
     </div>
   );
 }

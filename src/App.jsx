@@ -4,7 +4,6 @@ import PatientWorkspace from './components/PatientWorkspace';
 import PatientPortal from './components/PatientPortal';
 import {
   initialPatients,
-  patientExercises,
   normalizeAssignedExercises,
   cleanClinicalMessages,
   cleanClinicalNotifications,
@@ -88,7 +87,7 @@ function App() {
                 if (Array.isArray(existingShirish?.activeVideos)) {
                   return normalizeAssignedExercises(existingShirish.activeVideos, [], initialLib);
                 }
-                return normalizeAssignedExercises(patientExercises, [], initialLib);
+                return [];
               })(),
               messages: cleanClinicalMessages(existingShirish.messages || [], initialLib),
               notifications: cleanClinicalNotifications(existingShirish.notifications || [], initialLib),
@@ -304,6 +303,12 @@ function App() {
       sessionStorage.removeItem('virtuheal_selected_patient_id');
       sessionStorage.removeItem('virtuheal_doctor_id');
       sessionStorage.removeItem('virtuheal_current_view');
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith('virtuheal_presession_done_')) {
+          sessionStorage.removeItem(key);
+        }
+      }
     } catch { }
     navigateRoute('landing', '/');
   }, [navigateRoute]);
@@ -531,6 +536,17 @@ function App() {
       setPatients(prev => prev.filter(p => p.id !== id));
     };
 
+    const handleChatCleared = ({ patientId }) => {
+      if (!patientId) return;
+      setPatients(prev => {
+        const updated = prev.map(p => (p.id === patientId ? { ...p, messages: [] } : p));
+        try {
+          localStorage.setItem('virtuheal_patients', JSON.stringify(updated));
+        } catch { }
+        return updated;
+      });
+    };
+
     const handleDoctorUpdated = (updatedDoc) => {
       if (!updatedDoc?.id) return;
       setVerifiedDoctors(prev => {
@@ -553,6 +569,41 @@ function App() {
       )));
     };
 
+    const handleNewNotificationForPatient = (notif) => {
+      if (!notif?.patientId || (notif.type !== 'pain' && notif.type !== 'alert')) return;
+      setPatients(prev => prev.map(p => {
+        if (p.id !== notif.patientId) return p;
+        const existing = Array.isArray(p.notifications) ? p.notifications : [];
+        if (existing.some(n => n.id === notif.id)) return p;
+        return { ...p, notifications: [notif, ...existing] };
+      }));
+    };
+
+    const handleNotificationReadForPatient = (readNotif) => {
+      if (!readNotif?.id) return;
+      setPatients(prev => prev.map(p => {
+        const existing = Array.isArray(p.notifications) ? p.notifications : [];
+        if (!existing.some(n => n.id === readNotif.id)) return p;
+        return {
+          ...p,
+          notifications: existing.map(n => n.id === readNotif.id ? { ...n, isUnread: false, isRead: true } : n),
+        };
+      }));
+    };
+
+    const handlePainLockCleared = (payload) => {
+      if (!payload?.patientId) return;
+      setPatients(prev => prev.map(p => {
+        if (p.id !== payload.patientId) return p;
+        return {
+          ...p,
+          notifications: (p.notifications || []).map(n =>
+            (n.type === 'pain' || n.type === 'alert') ? { ...n, isUnread: false, isRead: true } : n
+          ),
+        };
+      }));
+    };
+
     const handleVideoLibraryUpdated = () => {
       fetchVideos({ includeInactive: 'true' })
         .then((vids) => {
@@ -568,8 +619,12 @@ function App() {
     socket.on('patient_created', handlePatientCreated);
     socket.on('patient_updated', handlePatientUpdated);
     socket.on('patient_deleted', handlePatientDeleted);
+    socket.on('chat_cleared', handleChatCleared);
     socket.on('doctor_updated', handleDoctorUpdated);
     socket.on('pain_logs_updated', handlePainLogsUpdated);
+    socket.on('new_notification', handleNewNotificationForPatient);
+    socket.on('notification_read', handleNotificationReadForPatient);
+    socket.on('pain_lock_cleared', handlePainLockCleared);
     socket.on('video_library_updated', handleVideoLibraryUpdated);
     socket.on('global_message', handleIncomingMessage);
     socket.on('new_message', handleIncomingMessage);
@@ -581,8 +636,12 @@ function App() {
       socket.off('patient_created', handlePatientCreated);
       socket.off('patient_updated', handlePatientUpdated);
       socket.off('patient_deleted', handlePatientDeleted);
+      socket.off('chat_cleared', handleChatCleared);
       socket.off('doctor_updated', handleDoctorUpdated);
       socket.off('pain_logs_updated', handlePainLogsUpdated);
+      socket.off('new_notification', handleNewNotificationForPatient);
+      socket.off('notification_read', handleNotificationReadForPatient);
+      socket.off('pain_lock_cleared', handlePainLockCleared);
       socket.off('video_library_updated', handleVideoLibraryUpdated);
       socket.off('global_message', handleIncomingMessage);
       socket.off('new_message', handleIncomingMessage);
@@ -637,7 +696,7 @@ function App() {
     );
     const cleanPatient = hydratePatientWithRealAnalytics({
       ...newPatient,
-      pin: (newPatient.pin || '1234').trim(),
+      pin: String(newPatient.pin || '').trim(),
       assignedDoctorId: newPatient.assignedDoctorId || matchedDoc?.id || null,
       activeVideos: isolatedVideos,
       exerciseLogs: Array.isArray(newPatient.exerciseLogs) ? newPatient.exerciseLogs : [],
@@ -675,7 +734,7 @@ function App() {
           license: 'MD-PT-2026',
           npi: '1982736450',
           avatar: 'https://images.unsplash.com/photo-1594824813511-6677f547c87c?ixlib=rb-4.0.3&auto=format&fit=crop&w=600&q=80',
-          pin: '1234',
+          pin: '',
           specialties: [newPatient.condition || 'Orthopedic Rehabilitation']
         };
         setVerifiedDoctors(prev => [autoDoctor, ...prev]);
@@ -781,6 +840,8 @@ function App() {
         videoUrl,
         thumbnail,
         title,
+        doctorId: activeDoctor?.id || null,
+        doctorName: activeDoctor?.name || null,
         ...(options?.allowDuplicate ? { allowDuplicate: true } : {}),
       });
       if (serverMessage?.id) {
@@ -812,6 +873,14 @@ function App() {
     const reps = Number(videoObj.reps) || 10;
     const notes = videoObj.notes || 'Perform controlled repetitions and maintain steady breathing.';
     const incomingKey = getExerciseDedupKey(videoObj);
+    const resolvedTrackerKey =
+      videoObj.detectorKey ||
+      videoObj.trackingMode ||
+      videoObj.exerciseKey ||
+      videoObj.trackerProfile ||
+      videoObj.configId ||
+      videoObj.trackingPreset ||
+      incomingKey;
 
     const targetPatient = patients.find(p => p.id === patientId);
     const alreadyPrescribed = (targetPatient?.activeVideos || []).some(v =>
@@ -825,8 +894,12 @@ function App() {
       ...videoObj,
       id: `assign-${Date.now()}`,
       videoId: incomingKey || videoObj.videoId || videoObj.id,
-      configId: incomingKey || videoObj.configId,
-      trackingPreset: incomingKey || videoObj.trackingPreset,
+      detectorKey: resolvedTrackerKey,
+      trackerProfile: resolvedTrackerKey,
+      trackingMode: resolvedTrackerKey,
+      exerciseKey: resolvedTrackerKey,
+      configId: resolvedTrackerKey,
+      trackingPreset: resolvedTrackerKey,
       sets,
       reps,
       notes,
@@ -867,12 +940,20 @@ function App() {
         duration: videoObj.duration,
         thumbnail: videoObj.thumbnail,
         videoUrl: videoObj.videoUrl,
-        trackingPreset: incomingKey || videoObj.trackingPreset,
-        configId: incomingKey || videoObj.configId,
+        detectorKey: resolvedTrackerKey,
+        trackerProfile: resolvedTrackerKey,
+        trackingMode: resolvedTrackerKey,
+        exerciseKey: resolvedTrackerKey,
+        trackingPreset: resolvedTrackerKey,
+        configId: resolvedTrackerKey,
+        channelTitle: videoObj.channelTitle,
         category: videoObj.category,
+        targetJoint: videoObj.targetJoint,
         sets,
         reps,
         notes,
+        instructions: notes,
+        doctorId: activeDoctor?.id || videoObj.doctorId || null,
         notifyInChat: false,
       });
       if (result?.assignment) {
@@ -1064,11 +1145,20 @@ function App() {
                   : [hydrated, ...prev];
               });
             }
-            setSelectedPatientId(patientId || authenticatedPatient?.id || 'p1');
+            const targetPid = patientId || authenticatedPatient?.id || 'p1';
+            try {
+              sessionStorage.removeItem(`virtuheal_presession_done_${targetPid}`);
+            } catch { }
+            setSelectedPatientId(targetPid);
             navigateRoute('patient', '/');
             setCurrentView('portal');
           }}
           onPatientRegister={(newPatient) => {
+            if (newPatient?.id) {
+              try {
+                sessionStorage.removeItem(`virtuheal_presession_done_${newPatient.id}`);
+              } catch { }
+            }
             handleAddPatient(newPatient);
             navigateRoute('patient', '/');
             setCurrentView('portal');
@@ -1171,11 +1261,6 @@ function App() {
                 selectedPatientId={selectedPatientId}
                 onSelectPatient={setSelectedPatientId}
                 currentDoctor={activeDoctor}
-                onViewDoctorProfile={(doc) => {
-                  setProfileModalDoctor(doc || activeDoctor);
-                  setIsDoctorProfileModalOpen(true);
-                }}
-                onLogout={handleLogout}
               />
               <PatientWorkspace
                 patient={selectedPatient}
@@ -1187,6 +1272,10 @@ function App() {
                 targetedNotification={targetedNotification}
                 onClearTargetedNotification={() => setTargetedNotification(null)}
                 currentDoctor={activeDoctor}
+                onOpenDoctorProfile={(doc) => {
+                  setProfileModalDoctor(doc || activeDoctor);
+                  setIsDoctorProfileModalOpen(true);
+                }}
               />
             </>
           )}

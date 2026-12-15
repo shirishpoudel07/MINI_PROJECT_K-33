@@ -62,7 +62,7 @@ export const initialPatients = [
       fileSize: '2.8 MB',
       notes: 'Upper-body glenohumeral abduction, elbow flexion, overhead reach, and forward arm raise protocol optimized for front-facing webcam tele-rehabilitation under Dr. Alex Vance.'
     },
-    activeVideos: CORE_DEFAULT_EXERCISES.map((ex) => ({ ...ex })),
+    activeVideos: [],
     messages: [],
     recoveryTimeline: [
       { phase: 'Phase 1: Elbow Flexion & Shoulder Warm-Up', date: 'Oct 28', status: 'Completed', detail: 'Controlled front-facing elbow flexion and lateral abduction mobility.' },

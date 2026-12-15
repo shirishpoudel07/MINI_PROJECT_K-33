@@ -32,7 +32,7 @@ export const STORAGE_KEYS = {
 const VERIFIED_TRACKER_SET = new Set(VERIFIED_EXERCISES.map((ex) => ex.id));
 
 export function normalizeDoctorStatus(doc) {
-  return doc?.status === 'suspended' ? 'suspended' : 'active';
+  return doc?.status === 'suspended' || doc?.isActive === false ? 'suspended' : 'active';
 }
 
 export function normalizeDoctorRecord(doc) {
@@ -49,6 +49,7 @@ export function normalizeDoctorRecord(doc) {
     doc.shortName ||
     matchedInit?.shortName ||
     (name ? name.split(',')[0].trim() : '');
+  const resolvedStatus = normalizeDoctorStatus(doc);
 
   return {
     ...(matchedInit || {}),
@@ -57,13 +58,20 @@ export function normalizeDoctorRecord(doc) {
     shortName: shortName.toLowerCase().startsWith('dr.') ? shortName : `Dr. ${shortName}`,
     specialization:
       doc.specialization ||
+      doc.specialty ||
       matchedInit?.specialization ||
       (Array.isArray(doc.specialties) ? doc.specialties[0] : '') ||
       'Orthopedic Rehabilitation',
+    specialty:
+      doc.specialty ||
+      doc.specialization ||
+      matchedInit?.specialty ||
+      'General Upper-Body',
     license: doc.license || matchedInit?.license || 'NY-PT-PENDING',
     clinic: doc.clinic || matchedInit?.clinic || 'VirtuHeal Clinical Center',
     avatar: doc.avatar || matchedInit?.avatar || null,
-    status: normalizeDoctorStatus(doc),
+    isActive: resolvedStatus === 'active',
+    status: resolvedStatus,
   };
 }
 
@@ -180,7 +188,14 @@ export function filterVideosForDoctor(videos = [], doctorId = null) {
   const docKey = doctorId ? String(doctorId).trim() : '';
   return list.filter((v) => {
     if (!v || v.isActive === false) return false;
-    if (v.isCoreDefault || v.isProtectedDefault) return true;
+    if (
+      v.isCoreDefault ||
+      v.isProtectedDefault ||
+      PROTECTED_DEFAULT_EXERCISE_IDS.has(v.id) ||
+      VERIFIED_TIER2_SEED_EXERCISES.some((seed) => seed.id === v.id)
+    ) {
+      return true;
+    }
     const alloc = Array.isArray(v.allocatedDoctorIds) ? v.allocatedDoctorIds : [];
     if (alloc.length === 0) return true;
     return Boolean(docKey && alloc.includes(docKey));

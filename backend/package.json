@@ -8,7 +8,7 @@
     "start": "node src/server.js",
     "start:prod": "npx prisma migrate deploy && node src/server.js",
     "build": "npx prisma generate",
-    "dev": "node --watch src/server.js",
+    "dev": "node scripts/dev.mjs",
     "db:migrate": "npx prisma migrate dev",
     "db:deploy": "npx prisma migrate deploy",
     "db:push": "npx prisma db push",

@@ -848,10 +848,14 @@ export default function AiMotionCoachModal({
           }
 
           const scale = Math.max(1, w / 1280);
-          hands.forEach((landmarks, idx) => {
+            hands.forEach((landmarks, idx) => {
             ctx.save();
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
+            const handActionColor =
+              idx === 0 && landmarks[0] && landmarks[9]
+                ? '#15803D'
+                : '#CA8A04';
             HAND_CONNECTIONS.forEach(([i, j]) => {
               const p1 = landmarks[i];
               const p2 = landmarks[j];
@@ -859,27 +863,27 @@ export default function AiMotionCoachModal({
               ctx.beginPath();
               ctx.moveTo(p1.x * w, p1.y * h);
               ctx.lineTo(p2.x * w, p2.y * h);
-              ctx.strokeStyle = 'rgba(16, 185, 129, 0.25)';
-              ctx.lineWidth = 4.5 * scale;
+              ctx.strokeStyle = 'rgba(9, 13, 22, 0.9)';
+              ctx.lineWidth = 6 * scale;
               ctx.stroke();
 
               ctx.beginPath();
               ctx.moveTo(p1.x * w, p1.y * h);
               ctx.lineTo(p2.x * w, p2.y * h);
-              ctx.strokeStyle = '#10B981';
-              ctx.lineWidth = 1.8 * scale;
+              ctx.strokeStyle = handActionColor;
+              ctx.lineWidth = 3.6 * scale;
               ctx.stroke();
             });
 
             landmarks.forEach((pt, pIdx) => {
               const isTip = pIdx === 4 || pIdx === 8 || pIdx === 12 || pIdx === 16 || pIdx === 20;
-              const r = (isTip ? 4.5 : 3.2) * scale;
+              const r = (isTip ? 5.2 : 4.2) * scale;
               ctx.beginPath();
               ctx.arc(pt.x * w, pt.y * h, r, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+              ctx.fillStyle = '#EF4444';
               ctx.fill();
-              ctx.strokeStyle = pIdx === 4 || pIdx === 8 ? '#38bdf8' : '#10B981';
-              ctx.lineWidth = 1.6 * scale;
+              ctx.strokeStyle = '#450A0A';
+              ctx.lineWidth = 1.4 * scale;
               ctx.stroke();
             });
             ctx.restore();
@@ -1419,6 +1423,24 @@ export default function AiMotionCoachModal({
                     ref={canvasRef}
                     className="absolute inset-0 w-full h-full object-contain pointer-events-none z-10 scale-x-[-1]"
                   />
+
+                  {/* Live OpenCV Action Color Key (Bottom-Left) */}
+                  {sessionStage === 'active' && visionMode === 'pose' && !cameraError && (
+                    <div className="absolute left-3 bottom-3 z-20 pointer-events-none hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-slate-700/80 text-[10px] font-bold text-slate-200 shadow-lg">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-full bg-green-700 border border-green-400" />
+                        <span>Target / Optimal</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-full bg-yellow-600 border border-yellow-400" />
+                        <span>Moving / Caution</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-red-400" />
+                        <span>Fix Form</span>
+                      </span>
+                    </div>
+                  )}
 
                   {/* Live Vertical Rep Progress Bar (Right Edge of Video) */}
                   {sessionStage === 'active' && visionMode === 'pose' && !cameraError && (

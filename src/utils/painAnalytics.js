@@ -620,3 +620,121 @@ export function buildPainTrendSeries(logs = [], targetZoneId = null) {
     };
   });
 }
+
+/**
+ * Derives whether a patient's planned exercises must be paused due to a recent
+ * high/severe pain report (`severity >= 7` OR `sensation === 'Sharp'`), and
+ * automatically clears once the assigned clinician allocates/updates a lighter
+ * exercise, sends a care plan update notification, or marks the pain alert reviewed.
+ */
+export function evaluateHighPainSafetyLock({
+  painLogs = [],
+  activeVideos = [],
+  notifications = [],
+  clearedAtOverride = null,
+} = {}) {
+  const normalized = (Array.isArray(painLogs) ? painLogs : [])
+    .map((l) => normalizePainLogEntry(l))
+    .filter(Boolean)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const latestHighPain = normalized.find((l) => isHighPriorityPainLog(l)) || null;
+  if (!latestHighPain) {
+    return {
+      isPaused: false,
+      latestHighPain: null,
+      latestLevel: 0,
+      pauseSince: null,
+    };
+  }
+
+  const painMs = new Date(latestHighPain.createdAt).getTime();
+  if (!Number.isFinite(painMs)) {
+    return {
+      isPaused: false,
+      latestHighPain: null,
+      latestLevel: 0,
+      pauseSince: null,
+    };
+  }
+
+  // Only consider logs from the last 72 hours so stale historical logs don't permanently lock
+  const maxAgeMs = 72 * 60 * 60 * 1000;
+  if (Date.now() - painMs > maxAgeMs) {
+    return {
+      isPaused: false,
+      latestHighPain,
+      latestLevel: latestHighPain.severity,
+      pauseSince: latestHighPain.createdAt,
+    };
+  }
+
+  const overrideMs = clearedAtOverride ? new Date(clearedAtOverride).getTime() : NaN;
+  if (Number.isFinite(overrideMs) && overrideMs >= painMs) {
+    return {
+      isPaused: false,
+      latestHighPain,
+      latestLevel: latestHighPain.severity,
+      pauseSince: latestHighPain.createdAt,
+    };
+  }
+
+  const hasNewerPlanExercise = (Array.isArray(activeVideos) ? activeVideos : []).some((ex) => {
+    const rawTs = ex?.updatedAt || ex?.createdAt;
+    if (!rawTs) return false;
+    const ms = new Date(rawTs).getTime();
+    return Number.isFinite(ms) && ms > painMs;
+  });
+
+  if (hasNewerPlanExercise) {
+    return {
+      isPaused: false,
+      latestHighPain,
+      latestLevel: latestHighPain.severity,
+      pauseSince: latestHighPain.createdAt,
+    };
+  }
+
+  const allNotifs = Array.isArray(notifications) ? notifications : [];
+  const hasNewerPlanNotif = allNotifs.some((n) => {
+    if (!n) return false;
+    if (n.type !== 'plan_updated' && n.type !== 'plan') return false;
+    const ms = new Date(n.createdAt).getTime();
+    return Number.isFinite(ms) && ms >= painMs;
+  });
+
+  if (hasNewerPlanNotif) {
+    return {
+      isPaused: false,
+      latestHighPain,
+      latestLevel: latestHighPain.severity,
+      pauseSince: latestHighPain.createdAt,
+    };
+  }
+
+  // If the linked pain/alert notification for this pain report was explicitly reviewed/read by clinician
+  const painNotifsForReport = allNotifs.filter((n) => {
+    if (!n || (n.type !== 'pain' && n.type !== 'alert')) return false;
+    const ms = new Date(n.createdAt).getTime();
+    return Number.isFinite(ms) && ms >= painMs - 5000;
+  });
+
+  if (
+    painNotifsForReport.length > 0 &&
+    painNotifsForReport.every((n) => n.isUnread === false || n.isRead === true)
+  ) {
+    return {
+      isPaused: false,
+      latestHighPain,
+      latestLevel: latestHighPain.severity,
+      pauseSince: latestHighPain.createdAt,
+    };
+  }
+
+  return {
+    isPaused: true,
+    latestHighPain,
+    latestLevel: latestHighPain.severity,
+    pauseSince: latestHighPain.createdAt,
+  };
+}

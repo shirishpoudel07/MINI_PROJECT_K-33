@@ -357,8 +357,10 @@ function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, broke
     holdPaused: true,
     romProgress: 0,
     formWarningsCount: state.formWarningsCount,
-    statusColor: HUD_COLORS.WARNING,
-    formSeverity: 'warning',
+    statusColor: HUD_COLORS.ERROR,
+    postureColor: HUD_COLORS.ERROR,
+    actionColor: HUD_COLORS.ERROR,
+    formSeverity: 'error',
     formStatusLabel: outLabel,
     brokenJoints,
     angleJointIdx: null,
@@ -495,12 +497,12 @@ function finalizeDynamicResult({
   let formStatusLabel = 'Optimal Alignment';
 
   if (warningText) {
-    formSeverity = 'warning';
+    formSeverity = 'error';
     feedback = warningText;
     formStatusLabel = warningText;
     recordDebouncedWarning(state, `exercise_${modeId}`, nowMs);
   } else if (comp.warningKey) {
-    formSeverity = 'warning';
+    formSeverity = 'error';
     combinedBroken = [...new Set([...combinedBroken, ...comp.brokenJoints])];
     feedback = comp.cue;
     formStatusLabel = comp.cue;
@@ -525,7 +527,7 @@ function finalizeDynamicResult({
 
   if (res.repRejected) {
     state.tempoHintUntilMs = nowMs + 1600;
-    formSeverity = 'warning';
+    formSeverity = 'error';
     feedback = 'Slow down — control the rep';
     formStatusLabel = 'Slow down — control the rep';
   } else if (res.justCountedRep) {
@@ -536,9 +538,12 @@ function finalizeDynamicResult({
     feedback = 'Slow down — control the rep';
     formStatusLabel = 'Slow down — control the rep';
   } else if (formSeverity === 'good') {
+    if (romProgress >= 15 && romProgress < 80 && state.stage !== 'UP') {
+      formSeverity = 'warning';
+    }
     feedback =
-      state.stage === 'UP'
-        ? `Peak reached (${romProgress}%) — Return slowly to start position`
+      state.stage === 'UP' || romProgress >= 80
+        ? `Target reached (${romProgress}%) — Return slowly to start`
         : `${trackingVerb} (${Math.round(angle)}° • ${romProgress}%)`;
   }
 
@@ -547,6 +552,14 @@ function finalizeDynamicResult({
     : formSeverity === 'warning'
       ? HUD_COLORS.WARNING
       : HUD_COLORS.GOOD;
+
+  const postureColor = comp.warningKey
+    ? HUD_COLORS.ERROR
+    : formSeverity === 'error'
+      ? HUD_COLORS.ERROR
+      : HUD_COLORS.GOOD;
+
+  const actionColor = statusColor;
 
   return {
     gatePassed: true,
@@ -572,6 +585,8 @@ function finalizeDynamicResult({
     romProgress,
     formWarningsCount: state.formWarningsCount,
     statusColor,
+    postureColor,
+    actionColor,
     formSeverity,
     formStatusLabel,
     brokenJoints: combinedBroken,
@@ -1005,7 +1020,7 @@ export function evaluateRehabFrame(
       : 'Hold steady inside target zone';
 
     if (comp.warningKey) {
-      formSeverity = 'warning';
+      formSeverity = 'error';
       formStatusLabel = comp.cue;
       feedback = comp.cue;
       recordDebouncedWarning(state, comp.warningKey, nowMs);
@@ -1058,7 +1073,9 @@ export function evaluateRehabFrame(
       holdPaused: state.holdPaused,
       romProgress: holdProgress,
       formWarningsCount: state.formWarningsCount,
-      statusColor: formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
+      statusColor: formSeverity === 'error' ? HUD_COLORS.ERROR : formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
+      postureColor: comp.warningKey ? HUD_COLORS.ERROR : HUD_COLORS.GOOD,
+      actionColor: formSeverity === 'error' ? HUD_COLORS.ERROR : formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
       formSeverity,
       formStatusLabel,
       brokenJoints: comp.brokenJoints,
@@ -1148,7 +1165,9 @@ export function evaluateRehabFrame(
       holdPaused: state.holdPaused,
       romProgress: holdProgress,
       formWarningsCount: state.formWarningsCount,
-      statusColor: formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
+      statusColor: formSeverity === 'error' ? HUD_COLORS.ERROR : formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
+      postureColor: comp.warningKey ? HUD_COLORS.ERROR : HUD_COLORS.GOOD,
+      actionColor: formSeverity === 'error' ? HUD_COLORS.ERROR : formSeverity === 'good' ? HUD_COLORS.GOOD : HUD_COLORS.WARNING,
       formSeverity,
       formStatusLabel,
       brokenJoints: insideZone ? [] : [11, 12],

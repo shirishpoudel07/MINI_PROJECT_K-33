@@ -20,17 +20,33 @@ import {
   Sparkles, 
   Check, 
   Layers,
-  Bell
+  Bell,
+  Video,
+  Eye,
+  UserCheck,
+  AlertCircle,
+  Loader2
 } from 'lucide-react';
 import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises, getExerciseDedupKey } from '../data/mockData';
-import { resolveVerifiedExercise, resolveClinicalThumbnail, isGymOrLegacyVideo } from '../data/verifiedExercises';
+import { VERIFIED_DETECTOR_PROFILES, resolveVerifiedExercise, resolveClinicalThumbnail, isGymOrLegacyVideo } from '../data/verifiedExercises';
 import { ensureVerifiedVideoLibrary, filterVideosForDoctor } from '../utils/adminStore';
+import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
+import { searchClinicalYouTubeVideos, hasConfiguredYouTubeApiKey, inferTargetJointFromExercise } from '../utils/youtubeSearch';
 import { sounds } from '../utils/soundEffects';
 import { createNotification, fetchVideos, getSocket, sendMessage, syncPatientExercises } from '../api/client';
 
+const QUICK_YT_REHAB_CHIPS = [
+  'Seated Elbow Flexion',
+  'Active Shoulder Abduction',
+  'Seated Overhead Reach',
+  'Wrist & Forearm Mobility',
+];
+
+const TARGET_JOINT_OPTIONS = ['Shoulder', 'Elbow', 'Wrist/Upper Body'];
+
 export default function VideoAssignment({ 
   patient, 
-  patients: _patients = [],
+  patients = [],
   videoLibrary: propVideoLibrary = null,
   currentDoctor = null,
   onAssignVideo, 
@@ -45,17 +61,28 @@ export default function VideoAssignment({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
-  const [activeSubView, setActiveSubView] = useState('routine'); // 'routine' | 'catalog'
+  const [activeSubView, setActiveSubView] = useState('routine'); // 'routine' | 'catalog' | 'youtube'
   const [catalogCategory, setCatalogCategory] = useState('All');
   const [catalogSearch, setCatalogSearch] = useState('');
-  const [previewCatalogVideo, setPreviewCatalogVideo] = useState(null);
-  const [isCatalogPreviewPlaying, setIsCatalogPreviewPlaying] = useState(false);
-  
+  const [previewModalVideo, setPreviewModalVideo] = useState(null);
+
+  // Direct Clinical YouTube SearchState (Doctor Portal)
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytDurationFilter, setYtDurationFilter] = useState('medium'); // 'medium' (excludes shorts & long compilations) | 'short' | 'any'
+  const [ytResults, setYtResults] = useState([]);
+  const [ytSearching, setYtSearching] = useState(false);
+  const [ytSearchError, setYtSearchError] = useState('');
+  const [ytHasSearched, setYtHasSearched] = useState(false);
+
   // Modal & Toast States
   const [isMaximized, setIsMaximized] = useState(false);
   const [modalVideo, setModalVideo] = useState(null);
   const [isModalPlaying, setIsModalPlaying] = useState(false);
   const [prescribingVideo, setPrescribingVideo] = useState(null);
+  const [targetPatientId, setTargetPatientId] = useState(patient?.id || '');
+  const [targetJoint, setTargetJoint] = useState('Shoulder');
+  const [selectedTrackerProfile, setSelectedTrackerProfile] = useState('shoulder_abduction');
+  const [isAllocating, setIsAllocating] = useState(false);
   const [editingVideo, setEditingVideo] = useState(null);
   const [customSets, setCustomSets] = useState(3);
   const [customReps, setCustomReps] = useState(10);
@@ -119,6 +146,35 @@ export default function VideoAssignment({
       }
     };
   }, [propVideoLibrary]);
+
+  // Escape key dismissal for in-app preview / allocate modals
+  useEffect(() => {
+    if (!previewModalVideo && !prescribingVideo && !editingVideo) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPreviewModalVideo(null);
+        setPrescribingVideo(null);
+        setEditingVideo(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewModalVideo, prescribingVideo, editingVideo]);
+
+  const assignedActivePatients = useMemo(() => {
+    const list = Array.isArray(patients) ? patients : [];
+    const filtered = list.filter(
+      (p) =>
+        p &&
+        p.status !== 'deactivated' &&
+        p.isActive !== false &&
+        (!currentDoctor || isPatientAssignedToDoctor(p, currentDoctor))
+    );
+    if (patient && patient.status !== 'deactivated' && patient.isActive !== false && !filtered.some((p) => p.id === patient.id)) {
+      return [patient, ...filtered];
+    }
+    return filtered;
+  }, [patients, currentDoctor, patient]);
 
   const rawActiveVideos = patient?.activeVideos;
   const activeVideos = useMemo(() => {
@@ -211,57 +267,129 @@ export default function VideoAssignment({
     showToast(`Updated dosage for "${editingVideo.title}"!`);
   };
 
-  // Open prescription modal locked to an active Hospital Video Library item
+  // Direct Clinical YouTube Search powered by VITE_YOUTUBE_API_KEY
+  const handleYouTubeSearch = async (e, overrideQuery, overrideDuration) => {
+    if (e?.preventDefault) e.preventDefault();
+    const rawTerm = overrideQuery !== undefined ? overrideQuery : ytQuery;
+    const activeDuration = overrideDuration !== undefined ? overrideDuration : ytDurationFilter;
+    if (overrideQuery !== undefined) {
+      setYtQuery(overrideQuery);
+    }
+    setYtSearchError('');
+    setYtSearching(true);
+    setYtHasSearched(true);
+    try {
+      const items = await searchClinicalYouTubeVideos(rawTerm, {
+        maxResults: 12,
+        durationFilter: activeDuration,
+      });
+      setYtResults(items.slice(0, 6));
+      if (items.length === 0) {
+        setYtSearchError(
+          activeDuration === 'medium'
+            ? 'No 4–20 min single-person upper-body videos matched. Try another query or switch duration filter.'
+            : 'No single-person clinical rehabilitation videos matched after safety filtering. Try another movement query.'
+        );
+      }
+    } catch (err) {
+      setYtResults([]);
+      setYtSearchError(err.message || 'Unable to query YouTube Data API v3.');
+    } finally {
+      setYtSearching(false);
+    }
+  };
+
+  const handleOpenPreviewModal = (video) => {
+    if (!video) return;
+    setPreviewModalVideo(video);
+  };
+
+  // Open Allocate modal from YouTube search card, library card, or preview modal
   const handleStartPrescribe = (video) => {
-    const selected = libraryVideos.find(v => v.id === video?.id) || video || libraryVideos[0];
+    const isYtCard = Boolean(
+      video?.isYouTubeResult ||
+      String(video?.id || '').startsWith('vid_yt_') ||
+      String(video?.videoId || '').startsWith('vid_yt_')
+    );
+    const selected = isYtCard
+      ? video
+      : (libraryVideos.find((v) => v.id === video?.id) || video || libraryVideos[0]);
     if (!selected) {
-      showToast('No active videos in the Hospital Video Library.');
+      showToast('Select a verified exercise or search YouTube first.');
       return;
     }
-    // Strict clinical PT guard: drop gym/unverified videos
+
+    if (isGymOrLegacyVideo(selected)) {
+      showToast('Gym and unverified fitness videos are blocked. Choose a clinical rehabilitation demonstration.');
+      return;
+    }
+
     const verifiedTracker = resolveVerifiedExercise(selected);
-    if (!verifiedTracker) {
-      showToast('Only the 4 verified clinical upper-body PT movements may be prescribed.');
-      return;
-    }
-    const targetKey = getExerciseDedupKey(selected);
-    if (activeVideos.some(v => getExerciseDedupKey(v) === targetKey || v.videoId === selected.id)) {
-      setSelectedActiveId(selected.id);
-      setActiveSubView('routine');
-      showToast(`"${selected.title}" is already prescribed in ${patient?.name || 'this patient'}'s routine.`);
-      return;
-    }
+    const defaultTrackerId =
+      verifiedTracker?.id ||
+      selected.detectorKey ||
+      selected.trackerProfile ||
+      'shoulder_abduction';
+
+    setPreviewModalVideo(null);
+    setTargetPatientId(patient?.id || assignedActivePatients[0]?.id || '');
+    setTargetJoint(selected.targetJoint || inferTargetJointFromExercise(selected));
+    setSelectedTrackerProfile(defaultTrackerId);
     setPrescribingVideo({
-      ...verifiedTracker,
+      ...(verifiedTracker || {}),
       ...selected,
-      videoId: selected.id,
-      detectorKey: verifiedTracker?.detectorKey || verifiedTracker?.id || selected.detectorKey || selected.trackerProfile,
-      trackerProfile: verifiedTracker?.id || selected.trackerProfile || selected.configId,
-      trackingMode: verifiedTracker?.id || selected.trackingMode || selected.trackerProfile || selected.configId,
-      exerciseKey: verifiedTracker?.id || selected.exerciseKey || selected.trackerProfile || selected.configId,
-      configId: verifiedTracker?.id || selected.trackerProfile || selected.configId,
-      trackingPreset: verifiedTracker?.id || selected.trackerProfile || selected.trackingPreset,
-      jointAngleSummary: selected.jointAngleSummary || verifiedTracker?.jointAngleSummary || verifiedTracker?.metricLabel || '',
+      id: selected.id || (selected.youtubeId ? `vid_yt_${selected.youtubeId}` : defaultTrackerId),
+      videoId: selected.videoId || selected.id || (selected.youtubeId ? `vid_yt_${selected.youtubeId}` : defaultTrackerId),
+      detectorKey: defaultTrackerId,
+      trackerProfile: defaultTrackerId,
+      trackingMode: defaultTrackerId,
+      exerciseKey: defaultTrackerId,
+      configId: defaultTrackerId,
+      trackingPreset: defaultTrackerId,
+      jointAngleSummary:
+        selected.jointAngleSummary ||
+        verifiedTracker?.jointAngleSummary ||
+        verifiedTracker?.metricLabel ||
+        '',
     });
     setCustomSets(Number(selected.defaultSets || selected.sets || verifiedTracker?.sets) || 3);
     setCustomReps(Number(selected.defaultReps || selected.reps || verifiedTracker?.reps) || 10);
-    setCustomNotes(selected.instructions || verifiedTracker?.instructions || 'Perform controlled repetitions within comfortable range.');
+    setCustomNotes(
+      selected.instructions ||
+        verifiedTracker?.instructions ||
+        'Perform controlled single-person repetitions within comfortable range.'
+    );
   };
 
-  const handleConfirmPrescribe = () => {
+  const handleConfirmPrescribe = async () => {
     if (!prescribingVideo) return;
-    const verifiedTracker = resolveVerifiedExercise(prescribingVideo);
-    const targetKey = getExerciseDedupKey(prescribingVideo);
-    if (activeVideos.some(v => getExerciseDedupKey(v) === targetKey || v.videoId === prescribingVideo.id)) {
-      setPrescribingVideo(null);
-      setActiveSubView('routine');
-      showToast(`"${prescribingVideo.title}" is already prescribed.`);
+    const resolvedTargetId = targetPatientId || patient?.id;
+    const targetPatient = assignedActivePatients.find((p) => p.id === resolvedTargetId) || patient;
+    if (!resolvedTargetId || !targetPatient) {
+      showToast('Select an active assigned patient to allocate this exercise.');
       return;
     }
 
-    const resolvedMode = verifiedTracker?.id || prescribingVideo.detectorKey || prescribingVideo.trackingMode || prescribingVideo.trackerProfile || prescribingVideo.configId;
+    const targetCurrentVideos = Array.isArray(targetPatient.activeVideos) ? targetPatient.activeVideos : [];
+    const targetKey = getExerciseDedupKey(prescribingVideo);
+    if (targetCurrentVideos.some((v) => getExerciseDedupKey(v) === targetKey || v.videoId === prescribingVideo.videoId)) {
+      setPrescribingVideo(null);
+      if (resolvedTargetId === patient?.id) {
+        setSelectedActiveId(prescribingVideo.id);
+        setActiveSubView('routine');
+      }
+      showToast(`"${prescribingVideo.title}" is already prescribed in ${targetPatient.name}'s routine.`);
+      return;
+    }
+
+    const chosenProfile =
+      VERIFIED_DETECTOR_PROFILES.find((p) => p.id === selectedTrackerProfile || p.detectorKey === selectedTrackerProfile) ||
+      resolveVerifiedExercise(prescribingVideo) ||
+      VERIFIED_DETECTOR_PROFILES[0];
+    const resolvedMode = chosenProfile?.id || selectedTrackerProfile || 'shoulder_abduction';
+
     const assignedObj = {
-      ...(verifiedTracker || {}),
+      ...(chosenProfile || {}),
       ...prescribingVideo,
       id: prescribingVideo.id,
       videoId: prescribingVideo.videoId || prescribingVideo.id,
@@ -271,19 +399,33 @@ export default function VideoAssignment({
       exerciseKey: resolvedMode,
       configId: resolvedMode,
       trackingPreset: resolvedMode,
-      jointAngleSummary: prescribingVideo.jointAngleSummary || verifiedTracker?.jointAngleSummary || verifiedTracker?.metricLabel || '',
+      jointAngleSummary:
+        chosenProfile?.jointAngleSummary ||
+        prescribingVideo.jointAngleSummary ||
+        chosenProfile?.metricLabel ||
+        '',
       title: prescribingVideo.title,
       sets: Number(customSets) || Number(prescribingVideo.defaultSets) || 3,
       reps: Number(customReps) || Number(prescribingVideo.defaultReps) || 10,
-      notes: customNotes.trim() || prescribingVideo.instructions || 'Perform steady repetitions in pain-free range.'
+      targetJoint,
+      notes: customNotes.trim() || prescribingVideo.instructions || 'Perform steady repetitions in pain-free range.',
+      instructions: customNotes.trim() || prescribingVideo.instructions || 'Perform steady repetitions in pain-free range.',
+      doctorId: currentDoctor?.id || null,
     };
-    onAssignVideo(patient.id, assignedObj);
-    setSelectedActiveId(assignedObj.id);
-    setPrescribingVideo(null);
-    setPreviewCatalogVideo(null);
-    setIsCatalogPreviewPlaying(false);
-    setActiveSubView('routine');
-    showToast(`Added "${assignedObj.title}" to plan. Click "Notify Patient" when plan is complete.`);
+
+    setIsAllocating(true);
+    try {
+      await onAssignVideo(resolvedTargetId, assignedObj);
+      setPrescribingVideo(null);
+      setPreviewModalVideo(null);
+      if (resolvedTargetId === patient?.id) {
+        setSelectedActiveId(assignedObj.id);
+        setActiveSubView('routine');
+      }
+      showToast(`Allocated "${assignedObj.title}" to ${targetPatient.name}'s care plan.`);
+    } finally {
+      setIsAllocating(false);
+    }
   };
 
   // Dispatch persistent care plan update notification AND post completed plan into patient chat
@@ -506,18 +648,28 @@ export default function VideoAssignment({
               <h3 className="text-base font-extrabold text-slate-900">
                 0 Exercises Prescribed for {patient?.name}
               </h3>
-              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
-                Build a custom rehabilitation plan from the <strong>Clinical Video Library</strong> below. When you finish adding exercises, click <strong>Notify Patient</strong> to send the plan to their notifications &amp; chat.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveSubView('catalog')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition-all cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Open Clinical Video Library</span>
-            </button>
+                <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
+                  Default clinical exercises remain in your <strong>Exercise Queue</strong> below alongside direct YouTube search. Allocate exercises to build this patient&apos;s plan, then click <strong>Notify Patient</strong>.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setActiveSubView('catalog')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition-all cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Browse Clinical Queue</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubView('youtube')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-sky-50 text-sky-800 border border-sky-200 text-xs font-extrabold shadow-2xs transition-all cursor-pointer"
+                >
+                  <Video size={14} className="text-rose-600" />
+                  <span>Search YouTube Rehab</span>
+                </button>
+              </div>
           </div>
         ) : (
         <div className={`grid grid-cols-1 ${isExpanded ? 'xl:grid-cols-12' : 'grid-cols-1'} gap-4`}>
@@ -765,8 +917,7 @@ export default function VideoAssignment({
                 type="button"
                 onClick={() => {
                   setActiveSubView('routine');
-                  setPreviewCatalogVideo(null);
-                  setIsCatalogPreviewPlaying(false);
+                  setPreviewModalVideo(null);
                 }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   activeSubView === 'routine'
@@ -787,27 +938,40 @@ export default function VideoAssignment({
                     : 'text-slate-600 hover:bg-slate-200/70'
                 }`}
               >
-                <Sparkles size={13} />
-                <span>Clinical Video Library ({libraryVideos.length})</span>
+                <Dumbbell size={13} />
+                <span>Clinical Queue ({libraryVideos.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveSubView('youtube')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                  activeSubView === 'youtube'
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                <Video size={13} className={activeSubView === 'youtube' ? 'text-white' : 'text-rose-600'} />
+                <span>YouTube Search</span>
               </button>
             </div>
 
             {/* Quick Prescribe button */}
-            {activeSubView !== 'catalog' && (
+            {activeSubView === 'routine' && (
               <button
                 type="button"
                 onClick={() => setActiveSubView('catalog')}
                 className="flex items-center space-x-1 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold transition-all shadow-2xs cursor-pointer whitespace-nowrap"
               >
                 <Plus size={13} />
-                <span>Prescribe from Library</span>
+                <span>Add Exercises</span>
               </button>
             )}
           </div>
 
           {/* VIEW 1: PRESCRIBED ROUTINE (IN ORDER) */}
           {activeSubView === 'routine' && (
-            <div className="p-4 space-y-3">
+            <div className="p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pb-1">
                 <span className="font-bold uppercase tracking-wider text-[11px] text-slate-500">
                   Sequential Exercise Order (Step 1 to {activeVideos.length})
@@ -830,7 +994,7 @@ export default function VideoAssignment({
                 </div>
               ) : (
                 <>
-                  <div className={`grid grid-cols-1 ${isExpanded ? 'lg:grid-cols-2' : 'grid-cols-1'} gap-3.5`}>
+                  <div className={`grid grid-cols-1 ${isExpanded ? 'lg:grid-cols-2' : 'grid-cols-1'} gap-5`}>
                     {activeVideos.map((video, idx) => {
                       const isSelected = video.id === activeVideoId;
                       return (
@@ -973,101 +1137,18 @@ export default function VideoAssignment({
             </div>
           )}
 
-          {/* VIEW 2: CLINICAL VIDEO LIBRARY (NON-COLLAPSING RESPONSIVE LAYOUT) */}
+          {/* VIEW 2: CLINICAL QUEUE (COMPACT FILTER + CARDS IMMEDIATELY VISIBLE) */}
           {activeSubView === 'catalog' && (
-            <div className="p-4 space-y-4">
-
-              {/* Inline Library Video Preview Panel (shown only when Preview is clicked) */}
-              {previewCatalogVideo && (
-                <div ref={heroTheaterRef} className="bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-md">
-                  <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-white">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-600 text-white uppercase tracking-wider shrink-0">
-                        Library Preview
-                      </span>
-                      <span className="text-xs sm:text-sm font-extrabold truncate">
-                        {previewCatalogVideo.title}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {!activeVideos.some(
-                        (v) => getExerciseDedupKey(v) === getExerciseDedupKey(previewCatalogVideo)
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={() => handleStartPrescribe(previewCatalogVideo)}
-                          className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus size={13} />
-                          <span>Add to Plan</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreviewCatalogVideo(null);
-                          setIsCatalogPreviewPlaying(false);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        <X size={13} />
-                        <span>Close</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="relative aspect-video max-h-[300px] w-full bg-black flex items-center justify-center overflow-hidden">
-                    {isCatalogPreviewPlaying ? (
-                      resolveYouTubeEmbedUrl(previewCatalogVideo) ? (
-                        <iframe
-                          className="w-full h-full aspect-video"
-                          src={resolveYouTubeEmbedUrl(previewCatalogVideo)}
-                          title={previewCatalogVideo.title}
-                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                        />
-                      ) : (
-                        <video
-                          key={previewCatalogVideo.videoUrl || previewCatalogVideo.id}
-                          src={previewCatalogVideo.videoUrl || ''}
-                          autoPlay
-                          controls
-                          playsInline
-                          className="w-full h-full object-contain"
-                        />
-                      )
-                    ) : (
-                      <div
-                        onClick={() => setIsCatalogPreviewPlaying(true)}
-                        className="relative w-full h-full cursor-pointer group flex items-center justify-center"
-                      >
-                        <img
-                          src={resolveClinicalThumbnail(previewCatalogVideo, libraryVideos)}
-                          alt={previewCatalogVideo.title}
-                          className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center">
-                          <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-xl border border-white/50 group-hover:scale-110 transition-transform">
-                            <PlayCircle size={26} />
-                          </div>
-                          <span className="mt-2 px-3 py-1 rounded-full bg-black/80 text-white text-[11px] font-bold border border-white/20">
-                            Play Demonstration
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Search & Category Filters (stacked cleanly in split mode, row in expanded mode) */}
-              <div className={`flex flex-col ${isExpanded ? 'lg:flex-row lg:items-center lg:justify-between' : ''} gap-3`}>
+            <div className="p-4 sm:p-5 space-y-4">
+              {/* Compact 1-Row Category Pills & Search */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-2 border-b border-slate-100">
                 <div className="flex items-center flex-wrap gap-1.5">
                   {categories.map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCatalogCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer border whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all shrink-0 cursor-pointer border whitespace-nowrap ${
                         catalogCategory === cat
                           ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
@@ -1078,29 +1159,28 @@ export default function VideoAssignment({
                   ))}
                 </div>
 
-                <div className={`relative ${isExpanded ? 'w-full lg:w-64 shrink-0' : 'w-full'}`}>
+                <div className="relative w-full lg:w-56 shrink-0">
                   <input
                     type="text"
                     value={catalogSearch}
                     onChange={(e) => setCatalogSearch(e.target.value)}
-                    placeholder="Search exercise catalog..."
-                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs rounded-lg pl-8 pr-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
+                    placeholder="Filter clinical queue..."
+                    className="w-full bg-slate-50/80 border border-slate-200 text-gray-900 text-xs rounded-lg pl-8 pr-3 py-1.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 placeholder:text-gray-400"
                   />
                   <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
                 </div>
               </div>
 
-              {/* Grid of Catalog Videos: Horizontal spacious cards in Split mode; 2-3 col grid when Expanded */}
+              {/* Grid of Clinical Queue Cards */}
               {filteredCatalogVideos.length === 0 ? (
                 <div className="text-center py-8 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 text-slate-500 text-xs">
                   No exercises matched your filter. Try clearing the search or switching category.
                 </div>
               ) : (
-                <div className={`grid gap-3.5 ${isExpanded ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3' : 'grid-cols-1'}`}>
+                <div className={`grid gap-4 ${isExpanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 2xl:grid-cols-2'}`}>
                   {filteredCatalogVideos.map((video) => {
                     const videoKey = getExerciseDedupKey(video);
                     const isAlreadyPrescribed = activeVideos.some(v => getExerciseDedupKey(v) === videoKey);
-                    const isPreviewing = previewCatalogVideo?.id === video.id;
                     const tierLabel = video.isCoreDefault || video.isProtectedDefault
                       ? 'Core Baseline'
                       : Array.isArray(video.allocatedDoctorIds) && video.allocatedDoctorIds.length > 0
@@ -1110,19 +1190,13 @@ export default function VideoAssignment({
                     return (
                       <div
                         key={`cat-${video.id}`}
-                        className={`bg-white rounded-xl border overflow-hidden shadow-2xs hover:shadow-xs transition-all min-w-0 flex ${
+                        className={`bg-white rounded-xl border border-gray-200 hover:border-blue-300 overflow-hidden shadow-2xs hover:shadow-xs transition-all min-w-0 flex ${
                           isExpanded ? 'flex-col justify-between' : 'flex-col sm:flex-row'
-                        } ${isPreviewing ? 'border-sky-500 ring-2 ring-sky-500/20' : 'border-gray-200 hover:border-blue-300'}`}
+                        }`}
                       >
                         {/* Thumbnail */}
                         <div
-                          onClick={() => {
-                            setPreviewCatalogVideo(video);
-                            setIsCatalogPreviewPlaying(true);
-                            requestAnimationFrame(() => {
-                              heroTheaterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                            });
-                          }}
+                          onClick={() => handleOpenPreviewModal(video)}
                           className={`relative bg-slate-900 overflow-hidden group cursor-pointer shrink-0 ${
                             isExpanded ? 'w-full aspect-video' : 'w-full aspect-video sm:w-44 sm:aspect-auto sm:min-h-[124px]'
                           }`}
@@ -1175,31 +1249,24 @@ export default function VideoAssignment({
                           <div className="pt-2 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => {
-                                setPreviewCatalogVideo(video);
-                                setIsCatalogPreviewPlaying(true);
-                                requestAnimationFrame(() => {
-                                  heroTheaterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                                });
-                              }}
+                              onClick={() => handleOpenPreviewModal(video)}
                               className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
-                              <PlayCircle size={13} />
+                              <Eye size={13} />
                               <span>Preview</span>
                             </button>
 
                             <button
                               type="button"
-                              onClick={() => !isAlreadyPrescribed && handleStartPrescribe(video)}
-                              disabled={isAlreadyPrescribed}
-                              className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                              onClick={() => handleStartPrescribe(video)}
+                              className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                                 isAlreadyPrescribed
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
-                                  : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer active:scale-95'
+                                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                  : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs active:scale-95'
                               }`}
                             >
                               {isAlreadyPrescribed ? <Check size={13} /> : <Plus size={13} />}
-                              <span>{isAlreadyPrescribed ? 'Added' : 'Add to Plan'}</span>
+                              <span>{isAlreadyPrescribed ? 'Allocate Another' : 'Allocate'}</span>
                             </button>
                           </div>
                         </div>
@@ -1213,12 +1280,301 @@ export default function VideoAssignment({
             </div>
           )}
 
+          {/* VIEW 3: COMPACT YOUTUBE UPPER-BODY REHAB SEARCH */}
+          {activeSubView === 'youtube' && (
+            <div className="p-4 sm:p-5 space-y-4">
+              {/* Compact Search Bar + Trackable Focus Chips */}
+              <div className="rounded-2xl bg-sky-50/70 border border-sky-200/80 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mr-0.5">
+                      Focus:
+                    </span>
+                    {QUICK_YT_REHAB_CHIPS.map((chip) => {
+                      const isChipActive = ytQuery.trim().toLowerCase() === chip.toLowerCase();
+                      return (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => handleYouTubeSearch(null, chip)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer border ${
+                            isChipActive
+                              ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                              : 'bg-white hover:bg-sky-50 text-sky-800 border-sky-200/80'
+                          }`}
+                        >
+                          {chip}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {!hasConfiguredYouTubeApiKey() && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                      API Key Missing
+                    </span>
+                  )}
+                </div>
+
+                <form onSubmit={handleYouTubeSearch} className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type="text"
+                      value={ytQuery}
+                      onChange={(e) => setYtQuery(e.target.value)}
+                      placeholder="Search upper-body physical therapy demos..."
+                      className="w-full h-9 bg-white border border-slate-200 text-slate-900 text-xs rounded-xl pl-8 pr-3 focus:outline-none focus:ring-2 focus:ring-sky-500/35 focus:border-sky-500 placeholder:text-slate-400"
+                    />
+                    <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      aria-label="Video Length Filter"
+                      value={ytDurationFilter}
+                      onChange={(e) => {
+                        const nextLen = e.target.value;
+                        setYtDurationFilter(nextLen);
+                        if (ytHasSearched || ytQuery.trim()) {
+                          handleYouTubeSearch(null, ytQuery, nextLen);
+                        }
+                      }}
+                      className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 focus:outline-none focus:border-sky-500 cursor-pointer"
+                    >
+                      <option value="medium">4–20 min</option>
+                      <option value="short">&lt; 4 min</option>
+                      <option value="any">All Lengths</option>
+                    </select>
+
+                    <button
+                      type="submit"
+                      disabled={ytSearching}
+                      className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 disabled:opacity-60 text-white text-xs font-extrabold shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      {ytSearching ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
+                      <span>{ytSearching ? 'Searching...' : 'Search'}</span>
+                    </button>
+
+                    {(ytResults.length > 0 || ytQuery.trim() || ytSearchError) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setYtQuery('');
+                          setYtResults([]);
+                          setYtSearchError('');
+                          setYtHasSearched(false);
+                        }}
+                        className="h-9 px-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 text-xs font-bold cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              {ytSearchError && (
+                <div className="p-3 rounded-xl bg-rose-50/90 border border-rose-200 text-rose-700 text-xs font-medium flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <span>{ytSearchError}</span>
+                </div>
+              )}
+
+              {ytResults.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                    <span>Upper-Body Clinical Results ({Math.min(6, ytResults.length)} shown)</span>
+                    <span className="text-sky-700">Preview framing before allocating</span>
+                  </div>
+                  <div className={`grid gap-4 ${isExpanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 2xl:grid-cols-2'}`}>
+                    {ytResults.slice(0, 6).map((yt) => {
+                      const alreadyOnCurrent = activeVideos.some(
+                        (v) => v.videoId === yt.videoId || v.youtubeId === yt.youtubeId
+                      );
+                      return (
+                        <div
+                          key={yt.youtubeId}
+                          className="rounded-2xl bg-white border border-slate-200/90 hover:border-sky-300 shadow-2xs hover:shadow-sm overflow-hidden transition-all flex flex-col justify-between min-w-0"
+                        >
+                          <div
+                            onClick={() => handleOpenPreviewModal(yt)}
+                            className="relative aspect-video w-full bg-slate-900 overflow-hidden cursor-pointer group"
+                          >
+                            <img
+                              src={yt.previewThumbnail || yt.thumbnail}
+                              alt={yt.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                            <div className="absolute inset-0 bg-slate-950/20 group-hover:bg-slate-950/40 transition-colors flex items-center justify-center">
+                              <div className="w-10 h-10 rounded-full bg-white/90 text-sky-700 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
+                                <PlayCircle size={22} />
+                              </div>
+                            </div>
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-black/80 text-white border border-white/15">
+                              {yt.duration || 'YouTube'}
+                            </span>
+                          </div>
+
+                          <div className="p-3 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
+                            <div className="min-w-0 space-y-1.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 size={10} />
+                                <span>Camera-Trackable Upper Body</span>
+                              </span>
+                              <h4 className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2">
+                                {yt.title}
+                              </h4>
+                              <p className="text-[11px] font-semibold text-slate-500 truncate">
+                                {yt.channelTitle}
+                              </p>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPreviewModal(yt)}
+                                className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                <Eye size={13} />
+                                <span>Preview</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleStartPrescribe(yt)}
+                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-xs ${
+                                  alreadyOnCurrent
+                                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : 'bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white active:scale-95'
+                                }`}
+                              >
+                                <Plus size={13} />
+                                <span>Allocate</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : !ytSearching && !ytSearchError ? (
+                <div className="py-8 px-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 text-center space-y-1.5">
+                  <p className="text-xs font-bold text-slate-700">
+                    {ytHasSearched ? 'No matching clinical rehab videos found.' : 'Click a focus chip above or enter an upper-body movement to search YouTube.'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Results automatically prioritize single-person physical therapy demonstrations compatible with camera tracking.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          )}
+
         </div>
 
       </div>
 
       {/* ============================================================== */}
-      {/* 3. PRESCRIBE / EDIT DOSAGE MODAL DIALOG                        */}
+      {/* 2B. IN-APP YOUTUBE / CLINICAL VIDEO PREVIEW MODAL              */}
+      {/* ============================================================== */}
+      {previewModalVideo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewModalVideo(null);
+          }}
+        >
+          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden border border-white/80 animate-slide-up flex flex-col">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 bg-gradient-to-r from-sky-50/80 via-white to-cyan-50/50">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                  <Video size={16} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-900 truncate">
+                    {previewModalVideo.title}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {previewModalVideo.channelTitle || previewModalVideo.category || 'Clinical Rehabilitation Demonstration'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewModalVideo(null)}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
+                aria-label="Close video preview"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="bg-black aspect-video w-full">
+              {resolveYouTubeEmbedUrl(previewModalVideo) ? (
+                <iframe
+                  className="w-full h-full aspect-video"
+                  src={resolveYouTubeEmbedUrl(previewModalVideo)}
+                  title={previewModalVideo.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              ) : (
+                <video
+                  key={previewModalVideo.videoUrl || previewModalVideo.id}
+                  src={previewModalVideo.videoUrl || ''}
+                  autoPlay
+                  controls
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              )}
+            </div>
+
+            <div className="p-4 sm:p-5 bg-slate-50/80 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="text-xs text-slate-600 space-y-1.5 min-w-0">
+                <p className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                  <span>Camera-Framing Checklist Before Prescribing</span>
+                </p>
+                <ul className="space-y-1 text-[11px] text-slate-600">
+                  <li className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                    <span>Single demonstrator facing the camera</span>
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                    <span>Clear upper-body joint visibility (shoulders, elbows, wrists in frame)</span>
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                    <span>Slow, controlled clinical tempo</span>
+                  </li>
+                </ul>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <button
+                  type="button"
+                  onClick={() => setPreviewModalVideo(null)}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartPrescribe(previewModalVideo)}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus size={14} />
+                  <span>Allocate to Patient</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* 3. ALLOCATE TO ASSIGNED PATIENT / EDIT DOSAGE MODAL DIALOG     */}
       {/* ============================================================== */}
       {(prescribingVideo || editingVideo) && (
         <div 
@@ -1236,7 +1592,7 @@ export default function VideoAssignment({
               <div className="flex items-center space-x-2">
                 <Dumbbell size={16} className="text-blue-600" />
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  {editingVideo ? 'Edit Routine Dosage' : 'Prescribe Exercise to Routine'}
+                  {editingVideo ? 'Edit Routine Dosage' : 'Allocate Exercise to Patient'}
                 </h3>
               </div>
               <button
@@ -1253,36 +1609,79 @@ export default function VideoAssignment({
 
             <div className="p-5 space-y-4">
               {prescribingVideo ? (
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">
-                    Verified AI-Tracked Exercise (Webcam Calibrated)
-                  </label>
-                  <select
-                    value={prescribingVideo.id}
-                    onChange={(e) => {
-                      const chosen = libraryVideos.find(ex => ex.id === e.target.value);
-                      if (chosen) {
-                        const verifiedTracker = resolveVerifiedExercise(chosen);
-                        setPrescribingVideo({
-                          ...verifiedTracker,
-                          ...chosen,
-                          videoId: chosen.id,
-                          trackerProfile: verifiedTracker?.id || chosen.trackerProfile,
-                          configId: verifiedTracker?.id || chosen.trackerProfile,
-                        });
-                        setCustomSets(Number(chosen.defaultSets || chosen.sets) || 3);
-                        setCustomReps(Number(chosen.defaultReps || chosen.reps) || 10);
-                        setCustomNotes(chosen.instructions || verifiedTracker?.instructions || '');
-                      }
-                    }}
-                    className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
-                  >
-                    {libraryVideos.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.title} ({ex.trackerProfile || ex.category})
-                      </option>
-                    ))}
-                  </select>
+                <div className="space-y-3.5">
+                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200/80 flex items-center gap-3">
+                    <img
+                      src={resolveClinicalThumbnail(prescribingVideo, libraryVideos)}
+                      alt={prescribingVideo.title}
+                      className="w-16 h-11 rounded-lg object-cover bg-slate-900 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 line-clamp-1">
+                        {prescribingVideo.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {prescribingVideo.channelTitle || prescribingVideo.category || 'Clinical Rehab Exercise'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-gray-700 mb-1">
+                      <UserCheck size={13} className="text-sky-600" />
+                      <span>Assigned Active Patient</span>
+                    </label>
+                    <select
+                      value={targetPatientId}
+                      onChange={(e) => setTargetPatientId(e.target.value)}
+                      className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold cursor-pointer"
+                    >
+                      {assignedActivePatients.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.problem || p.condition ? `— ${p.problem || p.condition}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                      Target Joint
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {TARGET_JOINT_OPTIONS.map((joint) => (
+                        <button
+                          key={joint}
+                          type="button"
+                          onClick={() => setTargetJoint(joint)}
+                          className={`py-2 px-2.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                            targetJoint === joint
+                              ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-gray-200'
+                          }`}
+                        >
+                          {joint}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                      MediaPipe Pose Tracking Profile
+                    </label>
+                    <select
+                      value={selectedTrackerProfile}
+                      onChange={(e) => setSelectedTrackerProfile(e.target.value)}
+                      className="w-full bg-white border border-gray-300 text-gray-900 text-xs sm:text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold cursor-pointer"
+                    >
+                      {VERIFIED_DETECTOR_PROFILES.map((det) => (
+                        <option key={det.id} value={det.id}>
+                          {det.label} ({det.movementCue || det.jointAngleSummary})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               ) : (
                 <div>
@@ -1319,7 +1718,7 @@ export default function VideoAssignment({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Physician Form Guidance</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Clinical Instructions</label>
                 <textarea
                   rows="3"
                   value={customNotes}
@@ -1342,11 +1741,12 @@ export default function VideoAssignment({
                 </button>
                 <button
                   type="button"
+                  disabled={isAllocating}
                   onClick={editingVideo ? handleSaveEdit : handleConfirmPrescribe}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <Check size={14} />
-                  <span>{editingVideo ? 'Save Dosage' : 'Add to Patient Routine'}</span>
+                  <span>{editingVideo ? 'Save Dosage' : isAllocating ? 'Allocating...' : 'Confirm & Allocate'}</span>
                 </button>
               </div>
             </div>

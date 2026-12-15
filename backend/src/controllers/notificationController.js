@@ -1,4 +1,5 @@
 import prisma from '../prisma.js';
+import { touchDoctorActivity } from './doctorController.js';
 import { isGymOrLegacyMedia } from './videoController.js';
 import { parsePainNotification } from '../../../src/utils/painAnalytics.js';
 import { isDbConnectionError } from '../utils/dbFallback.js';
@@ -65,8 +66,21 @@ export const markAsRead = async (req, res) => {
     });
     const formatted = formatNotificationResponse(notification);
     const io = req.app.get('io');
+    if (req.body?.doctorId || req.query?.doctorId || notification?.type === 'pain') {
+      await touchDoctorActivity({
+        doctorId: req.body?.doctorId || req.query?.doctorId || null,
+        doctorName: req.body?.doctorName || null,
+        patientId: notification?.patientId || null,
+        io,
+      });
+    }
     if (io) {
       io.emit('notification_read', formatted);
+      if ((formatted?.type === 'pain' || formatted?.type === 'alert') && formatted?.patientId) {
+        const clearedPayload = { patientId: formatted.patientId, clearedAt: new Date().toISOString(), reason: 'pain_reviewed' };
+        io.to(`patient-${formatted.patientId}`).emit('pain_lock_cleared', clearedPayload);
+        io.emit('pain_lock_cleared', clearedPayload);
+      }
     }
     res.json(formatted);
   } catch (error) {
@@ -79,7 +93,22 @@ export const markAsRead = async (req, res) => {
       });
       if (!updated) return res.status(404).json({ error: 'Notification not found' });
       const io = req.app.get('io');
-      if (io) io.emit('notification_read', updated);
+      if (req.body?.doctorId || req.query?.doctorId || updated?.type === 'pain') {
+        await touchDoctorActivity({
+          doctorId: req.body?.doctorId || req.query?.doctorId || null,
+          doctorName: req.body?.doctorName || null,
+          patientId: updated?.patientId || null,
+          io,
+        });
+      }
+      if (io) {
+        io.emit('notification_read', updated);
+        if ((updated?.type === 'pain' || updated?.type === 'alert') && updated?.patientId) {
+          const clearedPayload = { patientId: updated.patientId, clearedAt: new Date().toISOString(), reason: 'pain_reviewed' };
+          io.to(`patient-${updated.patientId}`).emit('pain_lock_cleared', clearedPayload);
+          io.emit('pain_lock_cleared', clearedPayload);
+        }
+      }
       return res.json(updated);
     }
     console.error('Error marking notification as read:', error);
@@ -179,10 +208,23 @@ export const createNotification = async (req, res) => {
     });
 
     const io = req.app.get('io');
+    if (type === 'plan_updated' || req.body?.doctorId) {
+      await touchDoctorActivity({
+        doctorId: req.body?.doctorId || null,
+        doctorName: doctorName || null,
+        patientId: notification.patientId || null,
+        io,
+      });
+    }
     if (io) {
       io.emit('new_notification', formatted);
       if (notification.patientId) {
         io.to(`patient-${notification.patientId}`).emit('plan_notification', formatted);
+        if (notification.type === 'plan_updated' || notification.type === 'plan') {
+          const clearedPayload = { patientId: notification.patientId, clearedAt: new Date().toISOString(), reason: 'plan_updated' };
+          io.to(`patient-${notification.patientId}`).emit('pain_lock_cleared', clearedPayload);
+          io.emit('pain_lock_cleared', clearedPayload);
+        }
       }
     }
 
@@ -211,9 +253,24 @@ export const createNotification = async (req, res) => {
         return formatNotificationResponse({ ...created, ...(doctorName ? { doctorName: String(doctorName) } : {}) });
       });
       const io = req.app.get('io');
+      if (req.body?.type === 'plan_updated' || req.body?.doctorId || req.body?.doctorName) {
+        await touchDoctorActivity({
+          doctorId: req.body?.doctorId || null,
+          doctorName: req.body?.doctorName || null,
+          patientId: formatted.patientId || null,
+          io,
+        });
+      }
       if (io) {
         io.emit('new_notification', formatted);
-        if (formatted.patientId) io.to(`patient-${formatted.patientId}`).emit('plan_notification', formatted);
+        if (formatted.patientId) {
+          io.to(`patient-${formatted.patientId}`).emit('plan_notification', formatted);
+          if (formatted.type === 'plan_updated' || formatted.type === 'plan') {
+            const clearedPayload = { patientId: formatted.patientId, clearedAt: new Date().toISOString(), reason: 'plan_updated' };
+            io.to(`patient-${formatted.patientId}`).emit('pain_lock_cleared', clearedPayload);
+            io.emit('pain_lock_cleared', clearedPayload);
+          }
+        }
       }
       return res.status(201).json(formatted);
     }

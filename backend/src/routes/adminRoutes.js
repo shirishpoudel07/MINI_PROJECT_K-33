@@ -5,9 +5,13 @@ import {
   getAdminOverview,
   createAdminDoctor,
   updateAdminDoctor,
+  toggleAdminDoctorStatus,
   createAdminPatient,
   updateAdminPatient,
+  toggleAdminPatientStatus,
+  reassignAdminPatientDoctor,
   allotPatientExercises,
+  clearAdminPatientMessages,
   deleteAdminPatient,
   uploadVideoFile,
   createLibraryVideo,
@@ -28,11 +32,15 @@ router.get('/overview', getAdminOverview);
 // Tab 1: Doctors
 router.post('/doctors', createAdminDoctor);
 router.patch('/doctors/:id', updateAdminDoctor);
+router.patch('/doctors/:id/status', toggleAdminDoctorStatus);
 
 // Tab 2: Patients & Allotment
 router.post('/patients', createAdminPatient);
 router.patch('/patients/:id', updateAdminPatient);
+router.patch('/patients/:id/status', toggleAdminPatientStatus);
+router.patch('/patients/:id/assign', reassignAdminPatientDoctor);
 router.put('/patients/:id/exercises', allotPatientExercises);
+router.delete('/patients/:id/messages', clearAdminPatientMessages);
 router.delete('/patients/:id', deleteAdminPatient);
 
 // Tab 3: Video Library

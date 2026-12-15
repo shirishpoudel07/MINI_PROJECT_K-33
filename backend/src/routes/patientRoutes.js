@@ -7,6 +7,7 @@ import {
   deletePatient,
   completeExercise,
   loginPatient,
+  registerPatient,
 } from '../controllers/patientController.js';
 import { assignVideoToPatient } from '../controllers/assignmentController.js';
 import { allotPatientExercises } from '../controllers/adminController.js';
@@ -15,6 +16,7 @@ import { getPatientMessages, sendMessage } from '../controllers/messageControlle
 const router = Router();
 
 // Patient auth & CRUD
+router.post('/register', registerPatient);
 router.post('/login', loginPatient);
 router.get('/', getPatients);
 router.post('/', createPatient);

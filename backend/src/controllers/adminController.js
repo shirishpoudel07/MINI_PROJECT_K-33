@@ -28,7 +28,9 @@ import {
   formatLogRecord,
   ensureInitialPatientsSeeded,
   markSeededPatientDeleted,
+  buildDoctorWelcomeMessage,
 } from './patientController.js';
+import { cancelPatientAutoReplyTimer } from './messageController.js';
 import { isDbConnectionError } from '../utils/dbFallback.js';
 import { readLocalStore, mutateLocalStore } from '../utils/localStore.js';
 
@@ -67,9 +69,113 @@ export const verifyPasscode = async (req, res) => {
 function countPatientsForDoctor(patients, doc, allDoctors = []) {
   const docId = (doc.id || '').toLowerCase();
   return patients.filter((p) => {
+    if (p.isActive === false || p.status === 'deactivated') return false;
     const matched = matchDoctorForPatient(p, allDoctors.length > 0 ? allDoctors : [doc]);
     return matched ? (matched.id || '').toLowerCase() === docId : false;
   }).length;
+}
+
+function buildAdminOverviewPayload(doctors = [], patients = [], videos = [], notifications = []) {
+  const recentCutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+
+  const formattedDoctors = doctors.map((doc) => {
+    const docId = (doc.id || '').toLowerCase();
+    const docPatients = patients.filter((p) => {
+      const matched = matchDoctorForPatient(p, doctors.length > 0 ? doctors : [doc]);
+      return matched ? (matched.id || '').toLowerCase() === docId : false;
+    });
+    const activeDocPatients = docPatients.filter(
+      (p) => p.isActive !== false && p.status !== 'deactivated'
+    );
+    const totalExercisesAllocated = docPatients.reduce(
+      (sum, p) => sum + ((p.activeVideos || []).filter((v) => v.status !== 'inactive').length),
+      0
+    );
+
+    const docPatientIds = new Set(docPatients.map((p) => p.id));
+    const lastActiveMs = doc.lastActiveAt ? new Date(doc.lastActiveAt).getTime() : 0;
+
+    const unreadPainNotifs = notifications.filter(
+      (n) => n && n.isUnread && n.type === 'pain' && docPatientIds.has(n.patientId)
+    ).length;
+
+    const recentUnreviewedPainLogs = docPatients.reduce((count, p) => {
+      const logs = Array.isArray(p.painLogs) ? p.painLogs : [];
+      return (
+        count +
+        logs.filter((l) => {
+          const ts = l?.createdAt ? new Date(l.createdAt).getTime() : 0;
+          return ts >= recentCutoffMs && ts > lastActiveMs;
+        }).length
+      );
+    }, 0);
+
+    const unreviewedPainLogsCount = Math.max(unreadPainNotifs, recentUnreviewedPainLogs);
+
+    return {
+      ...sanitizeDoctor(doc),
+      assignedPatientCount: activeDocPatients.length,
+      totalExercisesAllocated,
+      unreviewedPainLogsCount,
+      pendingPainAlertsCount: unreviewedPainLogsCount,
+    };
+  });
+
+  const formattedPatients = patients.map((p) => {
+    const base = formatPatientRecord(p);
+    const matchedDoc = matchDoctorForPatient(base, doctors);
+    const logs = (p.exerciseLogs || []).map(formatLogRecord);
+    const analytics = computeBackendAnalytics(logs);
+    const sortedPain = [...(p.painLogs || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const latestPainLogAt = sortedPain[0]?.createdAt
+      ? new Date(sortedPain[0].createdAt).toISOString()
+      : null;
+    const resolvedDocId = base.doctorId || base.assignedDoctorId || matchedDoc?.id || null;
+
+    return {
+      ...base,
+      problem: base.problem || base.condition || '',
+      isActive: base.isActive !== false && base.status !== 'deactivated',
+      doctorId: resolvedDocId,
+      assignedDoctorId: resolvedDocId,
+      assignedDoctor: base.assignedDoctor || matchedDoc?.name || null,
+      doctor: matchedDoc
+        ? {
+            id: matchedDoc.id,
+            name: matchedDoc.name,
+            specialty: matchedDoc.specialty || matchedDoc.specialization || 'General Upper-Body',
+          }
+        : null,
+      sessionsCompleted: logs.length,
+      latestPainLogAt,
+      analytics,
+    };
+  });
+
+  const formattedVideos = sortLibraryTwoTier(videos.map(formatLibraryVideo));
+
+  const activeDoctorsCount = formattedDoctors.filter(
+    (d) => d.isActive !== false && d.status !== 'suspended'
+  ).length;
+  const unassignedPatientsCount = formattedPatients.filter(
+    (p) => !p.assignedDoctorId && !(p.assignedDoctor || '').trim()
+  ).length;
+  const activeLibraryVideosCount = formattedVideos.filter((v) => v.isActive !== false).length;
+
+  return {
+    kpis: {
+      totalDoctors: formattedDoctors.length,
+      activeDoctors: activeDoctorsCount,
+      totalPatients: formattedPatients.length,
+      unassignedPatients: unassignedPatientsCount,
+      activeLibraryVideos: activeLibraryVideosCount,
+    },
+    doctors: formattedDoctors,
+    patients: formattedPatients,
+    videos: formattedVideos,
+  };
 }
 
 export const getAdminOverview = async (_req, res) => {
@@ -78,7 +184,7 @@ export const getAdminOverview = async (_req, res) => {
     await ensureInitialVideoLibrarySeeded();
     await ensureInitialPatientsSeeded();
 
-    const [doctors, patients, videos] = await Promise.all([
+    const [doctors, patients, videos, notifications] = await Promise.all([
       prisma.doctor.findMany({ orderBy: { createdAt: 'asc' } }),
       prisma.patient.findMany({
         include: {
@@ -93,91 +199,23 @@ export const getAdminOverview = async (_req, res) => {
         where: { trackerProfile: { in: VERIFIED_TRACKER_PROFILES } },
         orderBy: { createdAt: 'asc' },
       }),
+      prisma.notification.findMany({
+        where: { isUnread: true, type: 'pain' },
+      }),
     ]);
 
-    const formattedDoctors = doctors.map((doc) => ({
-      ...sanitizeDoctor(doc),
-      assignedPatientCount: countPatientsForDoctor(patients, doc, doctors),
-    }));
-
-    const formattedPatients = patients.map((p) => {
-      const base = formatPatientRecord(p);
-      const matchedDoc = matchDoctorForPatient(base, doctors);
-      const logs = (p.exerciseLogs || []).map(formatLogRecord);
-      const analytics = computeBackendAnalytics(logs);
-      return {
-        ...base,
-        assignedDoctorId: base.assignedDoctorId || matchedDoc?.id || null,
-        assignedDoctor: base.assignedDoctor || matchedDoc?.name || null,
-        sessionsCompleted: logs.length,
-        analytics,
-      };
-    });
-
-    const formattedVideos = sortLibraryTwoTier(videos.map(formatLibraryVideo));
-
-    const activeDoctorsCount = formattedDoctors.filter((d) => d.status !== 'suspended').length;
-    const unassignedPatientsCount = formattedPatients.filter(
-      (p) => !p.assignedDoctorId && !(p.assignedDoctor || '').trim()
-    ).length;
-    const activeLibraryVideosCount = formattedVideos.filter((v) => v.isActive !== false).length;
-
-    res.json({
-      kpis: {
-        totalDoctors: formattedDoctors.length,
-        activeDoctors: activeDoctorsCount,
-        totalPatients: formattedPatients.length,
-        unassignedPatients: unassignedPatientsCount,
-        activeLibraryVideos: activeLibraryVideosCount,
-      },
-      doctors: formattedDoctors,
-      patients: formattedPatients,
-      videos: formattedVideos,
-    });
+    res.json(buildAdminOverviewPayload(doctors, patients, videos, notifications));
   } catch (error) {
     if (isDbConnectionError(error)) {
       const store = await readLocalStore();
-      const doctors = store.doctors || [];
-      const patients = store.patients || [];
-      const videos = store.videos || [];
-
-      const formattedDoctors = doctors.map((doc) => ({
-        ...sanitizeDoctor(doc),
-        assignedPatientCount: countPatientsForDoctor(patients, doc, doctors),
-      }));
-
-      const formattedPatients = patients.map((p) => {
-        const base = formatPatientRecord(p);
-        const matchedDoc = matchDoctorForPatient(base, doctors);
-        const logs = (p.exerciseLogs || []).map(formatLogRecord);
-        return {
-          ...base,
-          assignedDoctorId: base.assignedDoctorId ?? matchedDoc?.id ?? null,
-          assignedDoctor: base.assignedDoctor ?? matchedDoc?.name ?? null,
-          sessionsCompleted: logs.length,
-          analytics: computeBackendAnalytics(logs),
-        };
-      });
-
-      const formattedVideos = sortLibraryTwoTier(videos.map(formatLibraryVideo));
-      const activeDoctorsCount = formattedDoctors.filter((d) => d.status !== 'suspended').length;
-      const unassignedPatientsCount = formattedPatients.filter(
-        (p) => !p.assignedDoctorId && !(p.assignedDoctor || '').trim()
-      ).length;
-      const activeLibraryVideosCount = formattedVideos.filter((v) => v.isActive !== false).length;
-
-      return res.json({
-        kpis: {
-          totalDoctors: formattedDoctors.length,
-          activeDoctors: activeDoctorsCount,
-          totalPatients: formattedPatients.length,
-          unassignedPatients: unassignedPatientsCount,
-          activeLibraryVideos: activeLibraryVideosCount,
-        },
-        doctors: formattedDoctors,
-        patients: formattedPatients,
-        videos: formattedVideos,
-      });
+      return res.json(
+        buildAdminOverviewPayload(
+          store.doctors || [],
+          store.patients || [],
+          store.videos || [],
+          store.notifications || []
+        )
+      );
     }
     console.error('Error fetching admin overview:', error);
     res.status(500).json({ error: 'Failed to load Hospital Admin data.' });
@@ -228,10 +266,13 @@ export const createAdminDoctor = async (req, res) => {
         pin: '',
         role: 'doctor',
         specialization: String(specialization).trim(),
+        specialty: String(specialization).trim(),
         license: String(license).trim(),
         title: String(specialization).trim(),
         clinic: String(clinic || 'VirtuHeal Clinical Center').trim(),
         status: 'active',
+        isActive: true,
+        lastActiveAt: null,
       },
     });
 
@@ -269,10 +310,13 @@ export const createAdminDoctor = async (req, res) => {
             pin: '',
             role: 'doctor',
             specialization: String(specialization).trim(),
+            specialty: String(specialization).trim(),
             license: String(license).trim(),
             title: String(specialization).trim(),
             clinic: String(clinic || 'VirtuHeal Clinical Center').trim(),
             status: 'active',
+            isActive: true,
+            lastActiveAt: null,
             createdAt: new Date().toISOString(),
           };
           db.doctors.push(created);
@@ -322,12 +366,14 @@ export const updateAdminDoctor = async (req, res) => {
         email: cleanEmail,
         ...(specialization !== undefined && {
           specialization: String(specialization).trim(),
+          specialty: String(specialization).trim(),
           title: String(specialization).trim(),
         }),
         ...(license !== undefined && { license: String(license).trim() }),
         ...(clinic !== undefined && { clinic: String(clinic).trim() }),
         ...(secret ? { passwordHash: hashPassword(secret), pin: '' } : {}),
         status: nextStatus,
+        isActive: nextStatus === 'active',
       },
     });
 
@@ -381,11 +427,12 @@ export const updateAdminDoctor = async (req, res) => {
             name: nextName,
             shortName,
             email: cleanEmail,
-            ...(specialization !== undefined && { specialization: String(specialization).trim(), title: String(specialization).trim() }),
+            ...(specialization !== undefined && { specialization: String(specialization).trim(), specialty: String(specialization).trim(), title: String(specialization).trim() }),
             ...(license !== undefined && { license: String(license).trim() }),
             ...(clinic !== undefined && { clinic: String(clinic).trim() }),
             ...(secret ? { passwordHash: hashPassword(secret), pin: '' } : {}),
             status: nextStatus,
+            isActive: nextStatus === 'active',
           };
           db.doctors[idx] = updated;
           if (nextName !== existing.name) {
@@ -405,6 +452,78 @@ export const updateAdminDoctor = async (req, res) => {
     }
     console.error('Error updating doctor:', error);
     res.status(500).json({ error: 'Failed to update clinician.' });
+  }
+};
+
+export const toggleAdminDoctorStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.doctor.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Doctor not found.' });
+    }
+
+    const currentActive = existing.isActive !== false && existing.status !== 'suspended';
+    let nextActive = !currentActive;
+    if (typeof req.body?.isActive === 'boolean') {
+      nextActive = req.body.isActive;
+    } else if (req.body?.status !== undefined) {
+      nextActive = req.body.status !== 'suspended' && req.body.status !== 'deactivated';
+    }
+    const nextStatus = nextActive ? 'active' : 'suspended';
+
+    const updated = await prisma.doctor.update({
+      where: { id },
+      data: { isActive: nextActive, status: nextStatus },
+    });
+
+    const [allDocs, patients] = await Promise.all([
+      prisma.doctor.findMany(),
+      prisma.patient.findMany(),
+    ]);
+    const safe = {
+      ...sanitizeDoctor(updated),
+      assignedPatientCount: countPatientsForDoctor(patients, updated, allDocs),
+    };
+
+    const io = req.app.get('io');
+    if (io) io.emit('doctor_updated', safe);
+    return res.json(safe);
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      try {
+        const safe = await mutateLocalStore((db) => {
+          const idx = db.doctors.findIndex((d) => d.id === id);
+          if (idx === -1) {
+            const nf = new Error('Doctor not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const existing = db.doctors[idx];
+          const currentActive = existing.isActive !== false && existing.status !== 'suspended';
+          let nextActive = !currentActive;
+          if (typeof req.body?.isActive === 'boolean') {
+            nextActive = req.body.isActive;
+          } else if (req.body?.status !== undefined) {
+            nextActive = req.body.status !== 'suspended' && req.body.status !== 'deactivated';
+          }
+          const nextStatus = nextActive ? 'active' : 'suspended';
+          db.doctors[idx] = { ...existing, isActive: nextActive, status: nextStatus };
+          return {
+            ...sanitizeDoctor(db.doctors[idx]),
+            assignedPatientCount: countPatientsForDoctor(db.patients, db.doctors[idx], db.doctors),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('doctor_updated', safe);
+        return res.json(safe);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
+    console.error('Error toggling doctor status:', error);
+    return res.status(500).json({ error: 'Failed to update doctor status.' });
   }
 };
 
@@ -440,6 +559,7 @@ export const createAdminPatient = async (req, res) => {
 
     let resolvedDoctorName = null;
     let resolvedDoctorId = null;
+    let resolvedDoctorObj = null;
     if (assignedDoctorId && String(assignedDoctorId).trim()) {
       const doc = await prisma.doctor.findUnique({ where: { id: String(assignedDoctorId).trim() } });
       if (!doc) {
@@ -450,21 +570,45 @@ export const createAdminPatient = async (req, res) => {
       }
       resolvedDoctorId = doc.id;
       resolvedDoctorName = doc.name;
+      resolvedDoctorObj = doc;
     }
+
+    const patientId = `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const welcomeMsg = resolvedDoctorObj
+      ? buildDoctorWelcomeMessage(patientId, String(name).trim(), diagNote, resolvedDoctorObj)
+      : null;
 
     const patient = await prisma.patient.create({
       data: {
-        id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        id: patientId,
         name: String(name).trim(),
         email: cleanEmail,
         passwordHash: hashPassword(secret),
         pin: '',
+        problem: diagNote,
         condition: diagNote,
+        doctorId: resolvedDoctorId,
         assignedDoctorId: resolvedDoctorId,
         assignedDoctor: resolvedDoctorName,
         status: 'active',
+        isActive: true,
         adherenceScore: 0,
         consistencyStreak: 0,
+        ...(welcomeMsg
+          ? {
+              messages: {
+                create: {
+                  id: welcomeMsg.id,
+                  sender: welcomeMsg.sender,
+                  sender_id: welcomeMsg.sender_id,
+                  receiver_id: welcomeMsg.receiver_id,
+                  text: welcomeMsg.text,
+                  message_text: welcomeMsg.message_text,
+                  timestamp: welcomeMsg.timestamp,
+                },
+              },
+            }
+          : {}),
       },
       include: {
         activeVideos: { include: { video: true } },
@@ -504,6 +648,7 @@ export const createAdminPatient = async (req, res) => {
           }
           let resolvedDoctorName = null;
           let resolvedDoctorId = null;
+          let resolvedDoctorObj = null;
           if (assignedDoctorId && String(assignedDoctorId).trim()) {
             const doc = db.doctors.find((d) => d.id === String(assignedDoctorId).trim());
             if (!doc) {
@@ -518,21 +663,29 @@ export const createAdminPatient = async (req, res) => {
             }
             resolvedDoctorId = doc.id;
             resolvedDoctorName = doc.name;
+            resolvedDoctorObj = doc;
           }
+          const patientId = `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+          const welcomeMsg = resolvedDoctorObj
+            ? buildDoctorWelcomeMessage(patientId, String(name).trim(), diagNote, resolvedDoctorObj)
+            : null;
           const created = {
-            id: `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            id: patientId,
             name: String(name).trim(),
             email: cleanEmail,
             passwordHash: hashPassword(secret),
             pin: '',
+            problem: diagNote,
             condition: diagNote,
+            doctorId: resolvedDoctorId,
             assignedDoctorId: resolvedDoctorId,
             assignedDoctor: resolvedDoctorName,
             status: 'active',
+            isActive: true,
             adherenceScore: 0,
             consistencyStreak: 0,
             activeVideos: [],
-            messages: [],
+            messages: welcomeMsg ? [welcomeMsg] : [],
             exerciseLogs: [],
             painLogs: [],
             createdAt: new Date().toISOString(),
@@ -569,9 +722,13 @@ export const updateAdminPatient = async (req, res) => {
     const updateData = {};
 
     if (name !== undefined) updateData.name = String(name).trim();
-    if (condition !== undefined) updateData.condition = String(condition).trim();
+    if (condition !== undefined) {
+      updateData.condition = String(condition).trim();
+      updateData.problem = String(condition).trim();
+    }
     if (status !== undefined) {
       updateData.status = status === 'deactivated' ? 'deactivated' : 'active';
+      updateData.isActive = updateData.status === 'active';
     }
     const secret = String(password || pin || '').trim();
     if (secret) {
@@ -593,16 +750,18 @@ export const updateAdminPatient = async (req, res) => {
     if (assignedDoctorId !== undefined) {
       if (!assignedDoctorId || String(assignedDoctorId).trim() === '') {
         updateData.assignedDoctorId = null;
+        updateData.doctorId = null;
         updateData.assignedDoctor = null;
       } else {
         const doc = await prisma.doctor.findUnique({ where: { id: String(assignedDoctorId).trim() } });
         if (!doc) {
           return res.status(404).json({ error: 'Target clinician not found.' });
         }
-        if (doc.status === 'suspended') {
+        if (doc.status === 'suspended' || doc.isActive === false) {
           return res.status(400).json({ error: 'Cannot assign patient to a suspended clinician.' });
         }
         updateData.assignedDoctorId = doc.id;
+        updateData.doctorId = doc.id;
         updateData.assignedDoctor = doc.name;
       }
     }
@@ -644,8 +803,14 @@ export const updateAdminPatient = async (req, res) => {
           const existing = db.patients[idx];
           const next = { ...existing };
           if (name !== undefined) next.name = String(name).trim();
-          if (condition !== undefined) next.condition = String(condition).trim();
-          if (status !== undefined) next.status = status === 'deactivated' ? 'deactivated' : 'active';
+          if (condition !== undefined) {
+            next.condition = String(condition).trim();
+            next.problem = String(condition).trim();
+          }
+          if (status !== undefined) {
+            next.status = status === 'deactivated' ? 'deactivated' : 'active';
+            next.isActive = next.status === 'active';
+          }
           const secret = String(password || pin || '').trim();
           if (secret) {
             next.passwordHash = hashPassword(secret);
@@ -663,6 +828,7 @@ export const updateAdminPatient = async (req, res) => {
           if (assignedDoctorId !== undefined) {
             if (!assignedDoctorId || String(assignedDoctorId).trim() === '') {
               next.assignedDoctorId = null;
+              next.doctorId = null;
               next.assignedDoctor = null;
             } else {
               const doc = db.doctors.find((d) => d.id === String(assignedDoctorId).trim());
@@ -671,12 +837,13 @@ export const updateAdminPatient = async (req, res) => {
                 nf.status = 404;
                 throw nf;
               }
-              if (doc.status === 'suspended') {
+              if (doc.status === 'suspended' || doc.isActive === false) {
                 const bad = new Error('Cannot assign patient to a suspended clinician.');
                 bad.status = 400;
                 throw bad;
               }
               next.assignedDoctorId = doc.id;
+              next.doctorId = doc.id;
               next.assignedDoctor = doc.name;
             }
           }
@@ -697,6 +864,185 @@ export const updateAdminPatient = async (req, res) => {
     }
     console.error('Error updating admin patient:', error);
     res.status(500).json({ error: 'Failed to update patient.' });
+  }
+};
+
+export const toggleAdminPatientStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.patient.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+
+    const currentActive = existing.isActive !== false && existing.status !== 'deactivated';
+    let nextActive = !currentActive;
+    if (typeof req.body?.isActive === 'boolean') {
+      nextActive = req.body.isActive;
+    } else if (req.body?.status !== undefined) {
+      nextActive = req.body.status !== 'deactivated';
+    }
+    const nextStatus = nextActive ? 'active' : 'deactivated';
+
+    const updated = await prisma.patient.update({
+      where: { id },
+      data: { isActive: nextActive, status: nextStatus },
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    const formatted = {
+      ...formatPatientRecord(updated),
+      sessionsCompleted: updated.exerciseLogs?.length || 0,
+      analytics: computeBackendAnalytics((updated.exerciseLogs || []).map(formatLogRecord)),
+    };
+    const io = req.app.get('io');
+    if (io) io.emit('patient_updated', formatted);
+    return res.json(formatted);
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          const idx = db.patients.findIndex((p) => p.id === id);
+          if (idx === -1) {
+            const nf = new Error('Patient not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const existing = db.patients[idx];
+          const currentActive = existing.isActive !== false && existing.status !== 'deactivated';
+          let nextActive = !currentActive;
+          if (typeof req.body?.isActive === 'boolean') {
+            nextActive = req.body.isActive;
+          } else if (req.body?.status !== undefined) {
+            nextActive = req.body.status !== 'deactivated';
+          }
+          const nextStatus = nextActive ? 'active' : 'deactivated';
+          db.patients[idx] = { ...existing, isActive: nextActive, status: nextStatus };
+          const logs = (db.patients[idx].exerciseLogs || []).map(formatLogRecord);
+          return {
+            ...formatPatientRecord(db.patients[idx]),
+            sessionsCompleted: logs.length,
+            analytics: computeBackendAnalytics(logs),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('patient_updated', formatted);
+        return res.json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
+    console.error('Error toggling patient status:', error);
+    return res.status(500).json({ error: 'Failed to update patient status.' });
+  }
+};
+
+export const reassignAdminPatientDoctor = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const rawDocId = req.body?.doctorId !== undefined ? req.body.doctorId : req.body?.assignedDoctorId;
+    const cleanDocId = rawDocId ? String(rawDocId).trim() : '';
+
+    const existing = await prisma.patient.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+
+    let doc = null;
+    if (cleanDocId) {
+      doc = await prisma.doctor.findUnique({ where: { id: cleanDocId } });
+      if (!doc) {
+        return res.status(404).json({ error: 'Target clinician not found.' });
+      }
+      if (doc.isActive === false || doc.status === 'suspended') {
+        return res.status(400).json({ error: 'Cannot assign patient to a deactivated or suspended clinician.' });
+      }
+    }
+
+    const updated = await prisma.patient.update({
+      where: { id },
+      data: {
+        doctorId: doc ? doc.id : null,
+        assignedDoctorId: doc ? doc.id : null,
+        assignedDoctor: doc ? doc.name : null,
+      },
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    const formatted = {
+      ...formatPatientRecord(updated),
+      doctor: doc
+        ? { id: doc.id, name: doc.name, specialty: doc.specialty || doc.specialization || '' }
+        : null,
+      sessionsCompleted: updated.exerciseLogs?.length || 0,
+      analytics: computeBackendAnalytics((updated.exerciseLogs || []).map(formatLogRecord)),
+    };
+    const io = req.app.get('io');
+    if (io) io.emit('patient_updated', formatted);
+    return res.json(formatted);
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      const rawDocId = req.body?.doctorId !== undefined ? req.body.doctorId : req.body?.assignedDoctorId;
+      const cleanDocId = rawDocId ? String(rawDocId).trim() : '';
+      try {
+        const formatted = await mutateLocalStore((db) => {
+          const idx = db.patients.findIndex((p) => p.id === id);
+          if (idx === -1) {
+            const nf = new Error('Patient not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          let doc = null;
+          if (cleanDocId) {
+            doc = db.doctors.find((d) => d.id === cleanDocId);
+            if (!doc) {
+              const nf = new Error('Target clinician not found.');
+              nf.status = 404;
+              throw nf;
+            }
+            if (doc.isActive === false || doc.status === 'suspended') {
+              const bad = new Error('Cannot assign patient to a deactivated or suspended clinician.');
+              bad.status = 400;
+              throw bad;
+            }
+          }
+          db.patients[idx] = {
+            ...db.patients[idx],
+            doctorId: doc ? doc.id : null,
+            assignedDoctorId: doc ? doc.id : null,
+            assignedDoctor: doc ? doc.name : null,
+          };
+          const logs = (db.patients[idx].exerciseLogs || []).map(formatLogRecord);
+          return {
+            ...formatPatientRecord(db.patients[idx]),
+            doctor: doc
+              ? { id: doc.id, name: doc.name, specialty: doc.specialty || doc.specialization || '' }
+              : null,
+            sessionsCompleted: logs.length,
+            analytics: computeBackendAnalytics(logs),
+          };
+        });
+        const io = req.app.get('io');
+        if (io) io.emit('patient_updated', formatted);
+        return res.json(formatted);
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
+    console.error('Error reassigning patient:', error);
+    return res.status(500).json({ error: 'Failed to assign clinician.' });
   }
 };
 
@@ -939,6 +1285,161 @@ export const deleteAdminPatient = async (req, res) => {
     }
     console.error('Error deleting patient:', error);
     res.status(500).json({ error: 'Failed to delete patient.' });
+  }
+};
+
+export const clearAdminPatientMessages = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.patient.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Patient not found.' });
+    }
+
+    cancelPatientAutoReplyTimer(id);
+    const deleted = await prisma.message.deleteMany({ where: { patientId: id } });
+
+    const allDoctors = await prisma.doctor.findMany({ orderBy: { createdAt: 'asc' } });
+    const assignedDoc =
+      matchDoctorForPatient(existing, allDoctors) ||
+      allDoctors.find((d) => d.isActive !== false && d.status !== 'suspended') ||
+      allDoctors[0] ||
+      null;
+    const welcomeMsg = buildDoctorWelcomeMessage(
+      id,
+      existing.name,
+      existing.problem || existing.condition || 'Upper-Body Rehabilitation',
+      assignedDoc
+    );
+
+    const createdWelcome = await prisma.message.create({
+      data: {
+        id: welcomeMsg.id,
+        patientId: id,
+        sender: welcomeMsg.sender,
+        sender_id: welcomeMsg.sender_id,
+        receiver_id: welcomeMsg.receiver_id,
+        text: welcomeMsg.text,
+        message_text: welcomeMsg.message_text,
+        timestamp: welcomeMsg.timestamp,
+      },
+    });
+
+    const refreshed = await prisma.patient.findUnique({
+      where: { id },
+      include: {
+        activeVideos: { include: { video: true }, orderBy: { createdAt: 'desc' } },
+        messages: { orderBy: { createdAt: 'asc' } },
+        exerciseLogs: { include: { assignment: true }, orderBy: { completedAt: 'desc' } },
+        painLogs: { orderBy: { createdAt: 'desc' } },
+      },
+    });
+    const formatted = refreshed
+      ? {
+          ...formatPatientRecord(refreshed),
+          sessionsCompleted: refreshed.exerciseLogs?.length || 0,
+          analytics: computeBackendAnalytics((refreshed.exerciseLogs || []).map(formatLogRecord)),
+        }
+      : { id, messages: [createdWelcome] };
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`patient-${id}`).emit('chat_cleared', {
+        patientId: id,
+        messages: [createdWelcome],
+        welcomeMessage: createdWelcome,
+      });
+      io.to('therapist-room').emit('chat_cleared', {
+        patientId: id,
+        messages: [createdWelcome],
+        welcomeMessage: createdWelcome,
+      });
+      io.emit('chat_cleared', {
+        patientId: id,
+        messages: [createdWelcome],
+        welcomeMessage: createdWelcome,
+      });
+      io.emit('patient_updated', formatted);
+    }
+
+    return res.json({
+      message: 'Doctor–patient chat cleared and reset with default welcome message.',
+      id,
+      clearedCount: deleted?.count || 0,
+      messages: [createdWelcome],
+      welcomeMessage: createdWelcome,
+      patient: formatted,
+    });
+  } catch (error) {
+    if (isDbConnectionError(error)) {
+      const { id } = req.params;
+      cancelPatientAutoReplyTimer(id);
+      try {
+        const result = await mutateLocalStore((db) => {
+          const idx = db.patients.findIndex((p) => p.id === id);
+          if (idx === -1) {
+            const nf = new Error('Patient not found.');
+            nf.status = 404;
+            throw nf;
+          }
+          const patientRow = db.patients[idx];
+          const clearedCount = (patientRow.messages || []).length;
+          const assignedDoc =
+            matchDoctorForPatient(patientRow, db.doctors) ||
+            db.doctors.find((d) => d.isActive !== false && d.status !== 'suspended') ||
+            db.doctors[0] ||
+            null;
+          const welcomeMsg = buildDoctorWelcomeMessage(
+            id,
+            patientRow.name,
+            patientRow.problem || patientRow.condition || 'Upper-Body Rehabilitation',
+            assignedDoc
+          );
+          db.patients[idx] = { ...patientRow, messages: [welcomeMsg] };
+          const logs = (db.patients[idx].exerciseLogs || []).map(formatLogRecord);
+          return {
+            clearedCount,
+            welcomeMsg,
+            formatted: {
+              ...formatPatientRecord(db.patients[idx]),
+              sessionsCompleted: logs.length,
+              analytics: computeBackendAnalytics(logs),
+            },
+          };
+        });
+        const io = req.app.get('io');
+        if (io) {
+          io.to(`patient-${id}`).emit('chat_cleared', {
+            patientId: id,
+            messages: [result.welcomeMsg],
+            welcomeMessage: result.welcomeMsg,
+          });
+          io.to('therapist-room').emit('chat_cleared', {
+            patientId: id,
+            messages: [result.welcomeMsg],
+            welcomeMessage: result.welcomeMsg,
+          });
+          io.emit('chat_cleared', {
+            patientId: id,
+            messages: [result.welcomeMsg],
+            welcomeMessage: result.welcomeMsg,
+          });
+          io.emit('patient_updated', result.formatted);
+        }
+        return res.json({
+          message: 'Doctor–patient chat cleared and reset with default welcome message.',
+          id,
+          clearedCount: result.clearedCount,
+          messages: [result.welcomeMsg],
+          welcomeMessage: result.welcomeMsg,
+          patient: result.formatted,
+        });
+      } catch (localErr) {
+        if (localErr.status) return res.status(localErr.status).json({ error: localErr.message });
+      }
+    }
+    console.error('Error clearing patient chat:', error);
+    return res.status(500).json({ error: 'Failed to clear patient chat.' });
   }
 };
 

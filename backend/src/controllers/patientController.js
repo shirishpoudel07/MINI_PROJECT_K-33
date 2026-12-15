@@ -1,13 +1,16 @@
 import prisma from '../prisma.js';
 import {
-  DEFAULT_CLINICAL_EXERCISES,
   VERIFIED_VIDEO_CATALOG,
   canonicalizeTrackerProfile,
   ensureInitialVideoLibrarySeeded,
   isGymOrLegacyMedia,
 } from './videoController.js';
-import { ensureInitialDoctorsSeeded, matchDoctorForPatient } from './doctorController.js';
-import { hashPassword, verifyPassword } from '../utils/password.js';
+import {
+  ensureInitialDoctorsSeeded,
+  matchDoctorForPatient,
+  selectLeastLoadedDoctorForProblem,
+} from './doctorController.js';
+import { hashPassword, verifyPassword, signSessionToken } from '../utils/password.js';
 import {
   isDbConnectionError,
   getPatientSeedPin,
@@ -27,23 +30,7 @@ export function buildFallbackPatients() {
       status: 'active',
       adherenceScore: 0,
       consistencyStreak: 0,
-      activeVideos: DEFAULT_CLINICAL_EXERCISES.map((v) => ({
-        id: v.id,
-        videoId: v.id,
-        title: v.title,
-        duration: v.duration,
-        thumbnail: v.thumbnail,
-        videoUrl: v.videoUrl,
-        sets: v.defaultSets,
-        reps: v.defaultReps,
-        notes: v.instructions,
-        dateAssigned: '2026-11-18',
-        status: 'active',
-        video: {
-          id: v.id,
-          trackerProfile: v.trackerProfile || v.id,
-        },
-      })),
+      activeVideos: [],
       messages: [],
       exerciseLogs: [],
       painLogs: [],
@@ -146,10 +133,38 @@ export async function ensureInitialPatientsSeeded() {
           data: { passwordHash: hashPassword(seedSecret), pin: '' },
         });
       }
+      const existingMsgCount = await prisma.message.count({ where: { patientId: existing.id } });
+      if (existingMsgCount === 0) {
+        const doc = await prisma.doctor.findUnique({ where: { id: 'doc_1' } });
+        const welcomeMsg = buildDoctorWelcomeMessage(
+          existing.id,
+          'Shirish Poudel',
+          'Upper-Body Shoulder & Elbow Tele-Rehab',
+          doc
+        );
+        await prisma.message.create({
+          data: {
+            id: welcomeMsg.id,
+            patientId: existing.id,
+            sender: welcomeMsg.sender,
+            sender_id: welcomeMsg.sender_id,
+            receiver_id: welcomeMsg.receiver_id,
+            text: welcomeMsg.text,
+            message_text: welcomeMsg.message_text,
+            timestamp: welcomeMsg.timestamp,
+          },
+        });
+      }
       return;
     }
 
     const assignedDoc = await prisma.doctor.findUnique({ where: { id: 'doc_1' } });
+    const welcomeMsg = buildDoctorWelcomeMessage(
+      'p1',
+      'Shirish Poudel',
+      'Upper-Body Shoulder & Elbow Tele-Rehab',
+      assignedDoc
+    );
     await prisma.patient.create({
       data: {
         id: 'p1',
@@ -163,21 +178,16 @@ export async function ensureInitialPatientsSeeded() {
         status: 'active',
         adherenceScore: 0,
         consistencyStreak: 0,
-        activeVideos: {
-          create: DEFAULT_CLINICAL_EXERCISES.map((v, idx) => ({
-            id: v.id,
-            videoId: v.id,
-            title: v.title,
-            duration: v.duration,
-            thumbnail: v.thumbnail,
-            videoUrl: v.videoUrl,
-            sets: v.defaultSets,
-            reps: v.defaultReps,
-            notes: v.instructions,
-            dateAssigned: '2026-11-18',
-            status: 'active',
-            createdAt: new Date(1700000000000 + idx * 100),
-          })),
+        messages: {
+          create: {
+            id: welcomeMsg.id,
+            sender: welcomeMsg.sender,
+            sender_id: welcomeMsg.sender_id,
+            receiver_id: welcomeMsg.receiver_id,
+            text: welcomeMsg.text,
+            message_text: welcomeMsg.message_text,
+            timestamp: welcomeMsg.timestamp,
+          },
         },
       },
     });
@@ -312,6 +322,16 @@ export function formatPatientRecord(p) {
   return {
     ...safePatient,
     messages: Array.isArray(cleanedMessages) ? cleanedMessages : [],
+    problem: p.problem || p.condition || '',
+    condition: p.condition || p.problem || '',
+    age: p.age ?? medicalReport?.age ?? null,
+    gender: p.gender ?? medicalReport?.gender ?? null,
+    phone: p.phone ?? medicalReport?.phone ?? null,
+    affectedSide: p.affectedSide ?? medicalReport?.affectedSide ?? null,
+    doctorId: p.doctorId || p.assignedDoctorId || null,
+    assignedDoctorId: p.assignedDoctorId || p.doctorId || null,
+    isActive: p.isActive !== false && p.status !== 'deactivated',
+    status: p.isActive === false || p.status === 'deactivated' ? 'deactivated' : 'active',
     adherenceScore: metrics.adherenceScore,
     consistencyStreak: metrics.consistencyStreak,
     exerciseLogs: logs,
@@ -469,9 +489,9 @@ export const loginPatient = async (req, res) => {
       return res.status(401).json({ error: 'Patient account not found.' });
     }
 
-    if (matched.status === 'deactivated') {
+    if (matched.isActive === false || matched.status === 'deactivated') {
       return res.status(403).json({
-        error: 'Your patient account has been deactivated by Hospital Administration.',
+        error: 'Account deactivated by hospital administration.',
       });
     }
 
@@ -498,7 +518,8 @@ export const loginPatient = async (req, res) => {
       }
     }
 
-    return res.json({ patient: formatPatientRecord(matched) });
+    const token = signSessionToken({ sub: matched.id, role: 'patient' });
+    return res.json({ patient: formatPatientRecord(matched), token });
   } catch (error) {
     if (isDbConnectionError(error)) {
       const store = await readLocalStore();
@@ -506,9 +527,9 @@ export const loginPatient = async (req, res) => {
       if (!matched) {
         return res.status(401).json({ error: 'Patient account not found.' });
       }
-      if (matched.status === 'deactivated') {
+      if (matched.isActive === false || matched.status === 'deactivated') {
         return res.status(403).json({
-          error: 'Your patient account has been deactivated by Hospital Administration.',
+          error: 'Account deactivated by hospital administration.',
         });
       }
       const hasHash = Boolean(String(matched.passwordHash || '').trim());
@@ -521,10 +542,270 @@ export const loginPatient = async (req, res) => {
       if (!matchesPassword && !matchesPin && !matchesSeed) {
         return res.status(401).json({ error: 'Invalid patient PIN or password.' });
       }
-      return res.json({ patient: formatPatientRecord(matched) });
+      const token = signSessionToken({ sub: matched.id, role: 'patient' });
+      return res.json({ patient: formatPatientRecord(matched), token });
     }
     console.error('Error logging in patient:', error);
     res.status(500).json({ error: 'Failed to authenticate patient' });
+  }
+};
+
+export function buildDoctorWelcomeMessage(patientId, patientName, problem, assignedDoc) {
+  const rawName = String(assignedDoc?.shortName || assignedDoc?.name || 'Alex Vance').trim();
+  const doctorNameNoPrefix = rawName.replace(/^dr\.?\s+/i, '').trim() || 'Alex Vance';
+  const doctorSpecialty = String(
+    assignedDoc?.specialty || assignedDoc?.specialization || 'Upper-Body Rehabilitation'
+  ).trim();
+  const text = `Hello ${patientName}, I'm Dr. ${doctorNameNoPrefix} (${doctorSpecialty}). I've reviewed your ${problem} intake and will allocate your upper-body tele-rehab exercises shortly. Let me know how you're feeling today.`;
+  return {
+    id: `msg-welcome-${patientId}-${Date.now()}`,
+    patientId,
+    sender: 'doctor',
+    sender_id: assignedDoc?.id || 'doctor',
+    receiver_id: patientId,
+    text,
+    message_text: text,
+    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export const registerPatient = async (req, res) => {
+  const {
+    name,
+    problem,
+    condition,
+    pin,
+    email,
+    phone,
+    age,
+    gender,
+    affectedSide,
+    symptomNotes,
+  } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanProblem = String(problem || condition || '').trim();
+  const cleanPin = String(pin || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').trim();
+  const parsedAge = age !== undefined && age !== null && String(age).trim() !== '' ? Number(age) : null;
+  const cleanGender = String(gender || '').trim();
+  const cleanAffectedSide = String(affectedSide || '').trim();
+  const cleanSymptomNotes = String(symptomNotes || '').trim();
+
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Patient full name is required.' });
+  }
+  if (!cleanProblem) {
+    return res.status(400).json({ error: 'Problem category is required.' });
+  }
+  if (!/^\d{4,6}$/.test(cleanPin)) {
+    return res.status(400).json({ error: 'PIN must be 4 to 6 numeric digits.' });
+  }
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+  if (parsedAge !== null && (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 120)) {
+    return res.status(400).json({ error: 'Age must be between 1 and 120.' });
+  }
+
+  const intakeSummaryLines = [
+    `Primary Rehab Focus: ${cleanProblem}`,
+    cleanAffectedSide ? `Affected Side: ${cleanAffectedSide}` : null,
+    parsedAge ? `Patient Age: ${parsedAge}` : null,
+    cleanGender ? `Gender: ${cleanGender}` : null,
+    cleanPhone ? `Contact Phone: ${cleanPhone}` : null,
+    cleanEmail ? `Contact Email: ${cleanEmail}` : null,
+    cleanSymptomNotes ? `Patient-Reported Symptoms: ${cleanSymptomNotes}` : null,
+  ].filter(Boolean);
+
+  const medicalReportObj = {
+    fileName: 'Patient_Self_Intake_Summary.pdf',
+    fileSize: 'Digital Intake',
+    age: parsedAge,
+    gender: cleanGender || null,
+    phone: cleanPhone || null,
+    email: cleanEmail || null,
+    affectedSide: cleanAffectedSide || null,
+    symptomNotes: cleanSymptomNotes || null,
+    notes: intakeSummaryLines.join('\n'),
+    submittedAt: new Date().toISOString(),
+  };
+
+  const buildCountMap = (doctors = [], patients = []) => {
+    const counts = new Map();
+    for (const d of doctors) {
+      counts.set(d.id, typeof d._count?.patients === 'number' ? d._count.patients : 0);
+    }
+    // Also count patients linked via assignedDoctorId when doctorId wasn't set on legacy rows
+    for (const p of patients) {
+      if (p.isActive === false || p.status === 'deactivated') continue;
+      const linkedId = p.doctorId || p.assignedDoctorId;
+      if (!linkedId) continue;
+      if (!p.doctorId && counts.has(linkedId)) {
+        counts.set(linkedId, (counts.get(linkedId) || 0) + 1);
+      }
+    }
+    return counts;
+  };
+
+  try {
+    await ensureInitialDoctorsSeeded();
+
+    if (cleanEmail) {
+      const existingByEmail = await prisma.patient.findUnique({ where: { email: cleanEmail } });
+      if (existingByEmail) {
+        return res.status(409).json({
+          error: 'An account with this email already exists. Please sign in instead.',
+        });
+      }
+    }
+
+    const [doctors, activePatients] = await Promise.all([
+      prisma.doctor.findMany({
+        where: { isActive: true, status: 'active' },
+        include: {
+          _count: {
+            select: {
+              patients: { where: { isActive: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.patient.findMany({
+        where: { isActive: true },
+        select: { id: true, doctorId: true, assignedDoctorId: true, isActive: true, status: true },
+      }),
+    ]);
+
+    const countMap = buildCountMap(doctors, activePatients);
+    const assignedDoc = selectLeastLoadedDoctorForProblem(doctors, cleanProblem, countMap);
+    const id = `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const welcomeMsg = buildDoctorWelcomeMessage(id, cleanName, cleanProblem, assignedDoc);
+
+    const created = await prisma.patient.create({
+      data: {
+        id,
+        name: cleanName,
+        email: cleanEmail || null,
+        problem: cleanProblem,
+        condition: cleanProblem,
+        passwordHash: hashPassword(cleanPin),
+        pin: '',
+        doctorId: assignedDoc?.id || null,
+        assignedDoctorId: assignedDoc?.id || null,
+        assignedDoctor: assignedDoc?.name || null,
+        medicalReport: JSON.stringify(medicalReportObj),
+        status: 'active',
+        isActive: true,
+        adherenceScore: 0,
+        consistencyStreak: 0,
+        messages: {
+          create: {
+            id: welcomeMsg.id,
+            sender: welcomeMsg.sender,
+            sender_id: welcomeMsg.sender_id,
+            receiver_id: welcomeMsg.receiver_id,
+            text: welcomeMsg.text,
+            message_text: welcomeMsg.message_text,
+            timestamp: welcomeMsg.timestamp,
+          },
+        },
+      },
+      include: {
+        activeVideos: { include: { video: true } },
+        messages: true,
+        exerciseLogs: true,
+        painLogs: true,
+      },
+    });
+
+    const formatted = formatPatientRecord(created);
+    const token = signSessionToken({ sub: formatted.id, role: 'patient' });
+    const io = req.app.get('io');
+    if (io) io.emit('patient_created', formatted);
+
+    return res.status(201).json({
+      patient: formatted,
+      assignedDoctor: assignedDoc
+        ? {
+            id: assignedDoc.id,
+            name: assignedDoc.name,
+            specialty: assignedDoc.specialty || assignedDoc.specialization,
+          }
+        : null,
+      token,
+    });
+  } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+    }
+    if (isDbConnectionError(error)) {
+      const result = await mutateLocalStore((db) => {
+        if (cleanEmail && db.patients.some((p) => String(p.email || '').toLowerCase() === cleanEmail)) {
+          return { conflict: true };
+        }
+        const countMap = new Map();
+        for (const d of db.doctors) countMap.set(d.id, 0);
+        for (const p of db.patients) {
+          if (p.isActive === false || p.status === 'deactivated') continue;
+          const docKey = p.doctorId || p.assignedDoctorId;
+          if (docKey && countMap.has(docKey)) {
+            countMap.set(docKey, (countMap.get(docKey) || 0) + 1);
+          }
+        }
+        const assignedDoc = selectLeastLoadedDoctorForProblem(db.doctors, cleanProblem, countMap);
+        const id = `p${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const welcomeMsg = buildDoctorWelcomeMessage(id, cleanName, cleanProblem, assignedDoc);
+        const record = {
+          id,
+          name: cleanName,
+          email: cleanEmail || null,
+          problem: cleanProblem,
+          condition: cleanProblem,
+          passwordHash: hashPassword(cleanPin),
+          pin: '',
+          doctorId: assignedDoc?.id || null,
+          assignedDoctorId: assignedDoc?.id || null,
+          assignedDoctor: assignedDoc?.name || null,
+          status: 'active',
+          isActive: true,
+          medicalReport: medicalReportObj,
+          adherenceScore: 0,
+          consistencyStreak: 0,
+          activeVideos: [],
+          messages: [welcomeMsg],
+          exerciseLogs: [],
+          painLogs: [],
+          createdAt: new Date().toISOString(),
+        };
+        db.patients.push(record);
+        return {
+          patient: formatPatientRecord(record),
+          assignedDoctor: assignedDoc
+            ? {
+                id: assignedDoc.id,
+                name: assignedDoc.name,
+                specialty: assignedDoc.specialty || assignedDoc.specialization,
+              }
+            : null,
+        };
+      });
+      if (result?.conflict) {
+        return res.status(409).json({
+          error: 'An account with this email already exists. Please sign in instead.',
+        });
+      }
+      const token = signSessionToken({ sub: result.patient.id, role: 'patient' });
+      const io = req.app.get('io');
+      if (io) io.emit('patient_created', result.patient);
+      return res.status(201).json({ ...result, token });
+    }
+    console.error('Error in patient self-registration:', error);
+    return res.status(500).json({ error: 'Failed to register patient.' });
   }
 };
 
@@ -562,7 +843,17 @@ export const createPatient = async (req, res) => {
     const resolvedDoctorName = assignedDoctor || matchedDoctor?.name || null;
 
     const id = customId || `p${Date.now()}`;
-    const initialMessages = Array.isArray(messages) ? messages.filter((m) => m && m.text) : [];
+    const rawInitialMessages = Array.isArray(messages) ? messages.filter((m) => m && m.text) : [];
+    const hasDoctorWelcome = rawInitialMessages.some((m) => (m.sender || m.sender_id) === 'doctor');
+    const defaultWelcome = !hasDoctorWelcome
+      ? buildDoctorWelcomeMessage(
+          id,
+          String(name).trim(),
+          String(condition).trim(),
+          matchedDoctor || { id: resolvedDoctorId, name: resolvedDoctorName }
+        )
+      : null;
+    const initialMessages = defaultWelcome ? [defaultWelcome, ...rawInitialMessages] : rawInitialMessages;
     const initialAssignments = Array.isArray(activeVideos) ? activeVideos : [];
 
     const secretInput = String(password || pin || '').trim();
@@ -573,10 +864,13 @@ export const createPatient = async (req, res) => {
         email: normalizedEmail,
         passwordHash: secretInput ? hashPassword(secretInput) : null,
         pin: '',
+        problem: String(condition).trim(),
         condition: String(condition).trim(),
         assignedDoctor: resolvedDoctorName,
+        doctorId: resolvedDoctorId,
         assignedDoctorId: resolvedDoctorId,
         status: 'active',
+        isActive: true,
         medicalReport: typeof medicalReport === 'object' && medicalReport !== null ? JSON.stringify(medicalReport) : (medicalReport || null),
         adherenceScore: 0,
         consistencyStreak: 0,
@@ -667,20 +961,34 @@ export const createPatient = async (req, res) => {
         }
         const matchedDoctor = matchDoctorForPatient({ assignedDoctor, assignedDoctorId }, db.doctors);
         const id = customId || `p${Date.now()}`;
+        const rawLocalMessages = Array.isArray(messages) ? messages.filter((m) => m && m.text) : [];
+        const hasDoctorWelcome = rawLocalMessages.some((m) => (m.sender || m.sender_id) === 'doctor');
+        const defaultWelcome = !hasDoctorWelcome
+          ? buildDoctorWelcomeMessage(
+              id,
+              String(name).trim(),
+              String(condition).trim(),
+              matchedDoctor || { id: assignedDoctorId, name: assignedDoctor }
+            )
+          : null;
+        const initialLocalMessages = defaultWelcome ? [defaultWelcome, ...rawLocalMessages] : rawLocalMessages;
         const record = {
           id,
           name: String(name).trim(),
           email: normalizedEmail,
           passwordHash: secretInput ? hashPassword(secretInput) : null,
           pin: '',
+          problem: String(condition).trim(),
           condition: String(condition).trim(),
           assignedDoctor: assignedDoctor ?? matchedDoctor?.name ?? null,
+          doctorId: assignedDoctorId ?? matchedDoctor?.id ?? null,
           assignedDoctorId: assignedDoctorId ?? matchedDoctor?.id ?? null,
           status: 'active',
+          isActive: true,
           medicalReport: medicalReport || null,
           adherenceScore: 0,
           consistencyStreak: 0,
-          messages: Array.isArray(messages) ? messages : [],
+          messages: initialLocalMessages,
           activeVideos: Array.isArray(activeVideos) ? activeVideos : [],
           exerciseLogs: [],
           painLogs: [],

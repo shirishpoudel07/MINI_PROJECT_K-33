@@ -18,7 +18,9 @@ import {
   Stethoscope,
   Bell,
   Film,
-  MessageSquare
+  MessageSquare,
+  ShieldAlert,
+  Lock
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -48,6 +50,8 @@ import {
   severityLabelFromNumber,
   getStoredPainLogs,
   saveStoredPainLogs,
+  evaluateHighPainSafetyLock,
+  getStoredDoctorNotifications,
 } from '../utils/painAnalytics';
 import {
   resolveYouTubeEmbedUrl,
@@ -136,8 +140,27 @@ export default function PatientPortal({
   // Single-layer mutually-exclusive overlay state: prevents stacking notifications, Coach card, Pain modal & Chat drawer
   const [activeOverlay, setActiveOverlay] = useState(null); // null | 'notifications' | 'chatDrawer' | 'video' | 'aiCoach' | 'painCheckIn' | 'medicalReport'
   const [overlayData, setOverlayData] = useState(null);
+  const [preSessionCompletedMap, setPreSessionCompletedMap] = useState({});
 
-  const effectiveOverlay = isRegisterModalOpen ? 'register' : activeOverlay;
+  const notificationsList = currentPatient?.notifications;
+  const activeVideosList = currentPatient?.activeVideos;
+  const currentPatientId = currentPatient?.id;
+
+  const isPreSessionPainDone = React.useMemo(() => {
+    if (!currentPatientId) return true;
+    if (preSessionCompletedMap[currentPatientId]) return true;
+    try {
+      return sessionStorage.getItem(`virtuheal_presession_done_${currentPatientId}`) === '1';
+    } catch {
+      return false;
+    }
+  }, [currentPatientId, preSessionCompletedMap]);
+
+  const effectiveOverlay = isRegisterModalOpen
+    ? 'register'
+    : !isPreSessionPainDone
+      ? 'painCheckIn'
+      : activeOverlay;
   const isPatientNotifOpen = effectiveOverlay === 'notifications';
   const isChatDrawerOpen = effectiveOverlay === 'chatDrawer';
   const isPatientReportModalOpen = effectiveOverlay === 'medicalReport';
@@ -165,26 +188,26 @@ export default function PatientPortal({
   const [dismissedNotificationIds, setDismissedNotificationIds] = useState(new Set());
   const [livePlanNotification, setLivePlanNotification] = useState(null);
   const [fetchedNotifications, setFetchedNotifications] = useState([]);
+  const [allPatientNotifications, setAllPatientNotifications] = useState([]);
+  const [painClearedAtByPatient, setPainClearedAtByPatient] = useState({});
+  const skipChatAutoOpenOnceRef = useRef({});
 
   // Selected Active Exercise for the Clinical Stage
   const [selectedExerciseId, setSelectedExerciseId] = useState(null);
 
-  const notificationsList = currentPatient?.notifications;
-  const activeVideosList = currentPatient?.activeVideos;
-  const currentPatientId = currentPatient?.id;
-
-  // Fetch unread care plan notifications strictly for currentPatient.id
+  // Fetch notifications strictly for currentPatient.id (unread plan banner + pain review status)
   useEffect(() => {
     if (!currentPatientId) return;
     let isMounted = true;
-    fetchNotifications({ patientId: currentPatientId, unreadOnly: true })
+    fetchNotifications({ patientId: currentPatientId })
       .then((data) => {
         if (!isMounted || !Array.isArray(data)) return;
-        const unread = data.filter(
+        const patientScoped = data.filter(
+          (n) => n && !isGymOrLegacyVideo(n) && n.patientId === currentPatientId
+        );
+        setAllPatientNotifications(patientScoped);
+        const unread = patientScoped.filter(
           (n) =>
-            n &&
-            !isGymOrLegacyVideo(n) &&
-            n.patientId === currentPatientId &&
             (n.type === 'plan_updated' || n.type === 'plan') &&
             n.isUnread !== false &&
             n.isRead !== true
@@ -284,10 +307,17 @@ export default function PatientPortal({
   );
   const [seenDoctorCountByPatient, setSeenDoctorCountByPatient] = useState({});
   const seenDoctorCount = seenDoctorCountByPatient[currentPatient.id] ?? 0;
-  const hasUnreadChatMessages = !isChatDrawerOpen && doctorMessagesCount > seenDoctorCount;
+  const unreadDoctorMessagesCount = Math.max(0, doctorMessagesCount - seenDoctorCount);
+  const hasUnreadChatMessages = unreadDoctorMessagesCount > 0;
 
   const modalVideoRef = useRef(null);
   const painOpenSeqRef = useRef(0);
+  const playfulWelcomeSentRef = useRef({});
+  const autoOpenedChatRef = useRef({});
+  const activeOverlayRef = useRef(effectiveOverlay);
+  useEffect(() => {
+    activeOverlayRef.current = effectiveOverlay;
+  }, [effectiveOverlay]);
   const [fetchedPainState, setFetchedPainState] = useState(null);
 
   const fallbackPainLogs = currentPatient?.painLogs;
@@ -321,13 +351,121 @@ export default function PatientPortal({
     };
   }, [currentPatientId]);
 
+  const ensureDefaultDoctorWelcomeMessage = React.useCallback((targetPatient = currentPatient) => {
+    const pid = targetPatient?.id;
+    if (!pid) return null;
+    if (playfulWelcomeSentRef.current[pid]) return null;
+
+    const hasExistingGreeting = allMessages.some(
+      (m) =>
+        m &&
+        (m.sender === 'doctor' || m.sender_id === 'doctor') &&
+        !String(m.text || m.message_text || '').startsWith('Care Team Alert:')
+    );
+    if (hasExistingGreeting) {
+      playfulWelcomeSentRef.current[pid] = true;
+      return null;
+    }
+
+    playfulWelcomeSentRef.current[pid] = true;
+    const rawDocName = String(doctorShort || doctorName || 'Alex Vance').trim();
+    const doctorNameNoPrefix = rawDocName.replace(/^dr\.?\s+/i, '').trim() || 'Alex Vance';
+    const doctorSpecialty = String(
+      assignedDoctorObj?.specialty || assignedDoctorObj?.specialization || 'Upper-Body Rehabilitation'
+    ).trim();
+    const patientProblem = targetPatient?.problem || targetPatient?.condition || 'Upper-Body Rehabilitation';
+    const welcomeText = `Hello ${targetPatient?.name || 'there'}, I'm Dr. ${doctorNameNoPrefix} (${doctorSpecialty}). I've reviewed your ${patientProblem} intake and will allocate your upper-body tele-rehab exercises shortly. Let me know how you're feeling today.`;
+    const welcomeId = `msg-welcome-${pid}-${Date.now()}`;
+    const welcomeTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const welcomeMsg = {
+      id: welcomeId,
+      patientId: pid,
+      sender: 'doctor',
+      sender_id: assignedDoctorObj?.id || 'doctor',
+      receiver_id: pid,
+      text: welcomeText,
+      message_text: welcomeText,
+      timestamp: welcomeTime,
+    };
+
+    setLiveMessagesByPatient((prev) => {
+      const existing = prev[pid] || [];
+      if (existing.some((m) => m.id === welcomeId)) return prev;
+      return {
+        ...prev,
+        [pid]: [welcomeMsg, ...existing],
+      };
+    });
+    if (onUpdatePatient) {
+      onUpdatePatient((prev) => {
+        if (!prev || prev.id !== pid) return prev;
+        const prevMsgs = prev.messages || [];
+        if (prevMsgs.some((m) => (m.sender === 'doctor' || m.sender_id === 'doctor') && !String(m.text || m.message_text || '').startsWith('Care Team Alert:'))) {
+          return prev;
+        }
+        return {
+          ...prev,
+          messages: [welcomeMsg, ...prevMsgs],
+        };
+      });
+    }
+
+    sendMessage(pid, {
+      id: welcomeId,
+      sender: 'doctor',
+      text: welcomeText,
+      doctorId: assignedDoctorObj?.id || null,
+      doctorName: doctorName,
+    }).catch(() => {
+      // Rendered locally even when backend is offline
+    });
+
+    return welcomeMsg;
+  }, [currentPatient, allMessages, doctorShort, doctorName, assignedDoctorObj, onUpdatePatient]);
+
   const closeOverlay = React.useCallback(() => {
     if (isRegisterModalOpen) {
       setIsRegisterModalOpen(false);
     }
+    if (activeOverlayRef.current === 'painCheckIn' && currentPatientId) {
+      try {
+        sessionStorage.setItem(`virtuheal_presession_done_${currentPatientId}`, '1');
+      } catch { }
+      setPreSessionCompletedMap((prev) => ({
+        ...prev,
+        [currentPatientId]: true,
+      }));
+      ensureDefaultDoctorWelcomeMessage(currentPatient);
+    }
+    if (activeOverlayRef.current === 'chatDrawer' && currentPatientId) {
+      setSeenDoctorCountByPatient((prev) => ({
+        ...prev,
+        [currentPatientId]: Math.max(prev[currentPatientId] ?? 0, doctorMessagesCount),
+      }));
+    }
     setActiveOverlay(null);
     setOverlayData(null);
-  }, [isRegisterModalOpen, setIsRegisterModalOpen]);
+  }, [
+    isRegisterModalOpen,
+    setIsRegisterModalOpen,
+    currentPatientId,
+    currentPatient,
+    doctorMessagesCount,
+    ensureDefaultDoctorWelcomeMessage,
+  ]);
+
+  // Smart Chat Visibility: wait for pre-session pain check before auto-opening chat drawer
+  useEffect(() => {
+    if (!currentPatientId || !isPreSessionPainDone) return;
+    if (skipChatAutoOpenOnceRef.current[currentPatientId]) return;
+    if (autoOpenedChatRef.current[currentPatientId]) return;
+    if (allMessages.length > 0 || doctorMessagesCount > 0) {
+      autoOpenedChatRef.current[currentPatientId] = true;
+      if (!isRegisterModalOpen && !activeOverlayRef.current) {
+        setActiveOverlay('chatDrawer');
+      }
+    }
+  }, [currentPatientId, isPreSessionPainDone, allMessages.length, doctorMessagesCount, isRegisterModalOpen]);
 
   // Escape & outside-click dismissal across single-layer overlays
   useEffect(() => {
@@ -348,8 +486,7 @@ export default function PatientPortal({
         event.key === 'Escape' &&
         ['notifications', 'chatDrawer', 'video', 'medicalReport'].includes(effectiveOverlay)
       ) {
-        setActiveOverlay(null);
-        setOverlayData(null);
+        closeOverlay();
       }
     };
 
@@ -359,7 +496,7 @@ export default function PatientPortal({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [effectiveOverlay]);
+  }, [effectiveOverlay, closeOverlay]);
 
   const clearControlledRegistrationIfOpen = () => {
     if (isRegisterModalOpen && setControlledModalOpen) {
@@ -379,9 +516,17 @@ export default function PatientPortal({
     clearControlledRegistrationIfOpen();
     setOverlayData(null);
     setActiveOverlay('chatDrawer');
+
+    let initialCount = doctorMessagesCount;
+    const seededWelcome = ensureDefaultDoctorWelcomeMessage(currentPatient);
+    if (seededWelcome) {
+      initialCount = Math.max(1, initialCount + 1);
+      sounds.playReceive();
+    }
+
     setSeenDoctorCountByPatient((prev) => ({
       ...prev,
-      [currentPatient.id]: doctorMessagesCount,
+      [currentPatient.id]: initialCount,
     }));
     setTimeout(() => {
       chatInputRef.current?.focus();
@@ -401,25 +546,6 @@ export default function PatientPortal({
       exerciseTitle,
     });
     setActiveOverlay('painCheckIn');
-  };
-
-  const openAiCoachModal = (exercise) => {
-    if (!exercise) return;
-    clearControlledRegistrationIfOpen();
-    const verified = resolveVerifiedExercise(exercise);
-    const enrichedExercise = verified
-      ? {
-          ...exercise,
-          detectorKey: verified.detectorKey || verified.id,
-          trackingMode: verified.id,
-          exerciseKey: verified.id,
-          trackerProfile: verified.id,
-          configId: verified.id,
-          trackingPreset: verified.id,
-        }
-      : exercise;
-    setOverlayData(enrichedExercise);
-    setActiveOverlay('aiCoach');
   };
 
   const openReportModal = () => {
@@ -479,6 +605,58 @@ export default function PatientPortal({
     });
   }, [rawVideos, activeAdminLibrary]);
 
+  // High/severe pain safety lock: pauses strenuous planned exercises until clinician updates or reviews
+  const painSafetyLock = React.useMemo(() => {
+    const storedDoctorPain = getStoredDoctorNotifications().filter(
+      (n) => !n.patientId || n.patientId === currentPatientId
+    );
+    return evaluateHighPainSafetyLock({
+      painLogs: realPainLogs,
+      activeVideos: exercises,
+      notifications: [
+        ...allPatientNotifications,
+        ...(notificationsList || []),
+        ...storedDoctorPain,
+      ],
+      clearedAtOverride: painClearedAtByPatient[currentPatientId] || null,
+    });
+  }, [
+    realPainLogs,
+    exercises,
+    allPatientNotifications,
+    notificationsList,
+    currentPatientId,
+    painClearedAtByPatient,
+  ]);
+  const isHighPainPaused = Boolean(painSafetyLock?.isPaused);
+  const pauseAlertLevel = painSafetyLock?.latestLevel || 0;
+
+  const openAiCoachModal = (exercise) => {
+    if (!exercise) return;
+    if (isHighPainPaused) {
+      setSwitchToast(
+        `Exercises paused due to high pain (Level ${pauseAlertLevel}/10) — awaiting lighter plan from ${doctorShort}`
+      );
+      setTimeout(() => setSwitchToast(''), 4000);
+      return;
+    }
+    clearControlledRegistrationIfOpen();
+    const verified = resolveVerifiedExercise(exercise);
+    const enrichedExercise = verified
+      ? {
+          ...exercise,
+          detectorKey: verified.detectorKey || verified.id,
+          trackingMode: verified.id,
+          exerciseKey: verified.id,
+          trackerProfile: verified.id,
+          configId: verified.id,
+          trackingPreset: verified.id,
+        }
+      : exercise;
+    setOverlayData(enrichedExercise);
+    setActiveOverlay('aiCoach');
+  };
+
   // Compute real 7-day consistency, streak, and daily graph strictly from workout logs
   const patientAnalytics = React.useMemo(
     () => computePatientAnalytics(currentPatient),
@@ -514,6 +692,12 @@ export default function PatientPortal({
       setIsDoctorTyping(false);
       if (newMsg?.sender === 'doctor') {
         sounds.playReceive();
+        if (!['aiCoach', 'painCheckIn', 'register'].includes(activeOverlayRef.current)) {
+          setActiveOverlay('chatDrawer');
+        } else {
+          setSwitchToast(`💬 New message from ${doctorShort}`);
+          setTimeout(() => setSwitchToast(''), 5000);
+        }
       }
 
       const newText = (newMsg.text || newMsg.message_text || '').trim();
@@ -546,8 +730,16 @@ export default function PatientPortal({
       if (!notif?.id) return;
       const pid = data?.patientId || notif?.patientId;
       if (pid !== currentPatient.id) return;
+      setAllPatientNotifications((prev) => {
+        if (prev.some((n) => n.id === notif.id)) return prev;
+        return [notif, ...prev];
+      });
       if (notif.type && notif.type !== 'plan_updated' && notif.type !== 'plan') return;
       sounds.playSuccess();
+      setPainClearedAtByPatient((prev) => ({
+        ...prev,
+        [currentPatient.id]: new Date().toISOString(),
+      }));
       setFetchedNotifications((prev) => {
         if (prev.some((n) => n.id === notif.id)) return prev;
         return [notif, ...prev];
@@ -559,8 +751,39 @@ export default function PatientPortal({
 
     const handleNotificationRead = (readNotif) => {
       if (!readNotif?.id) return;
+      setAllPatientNotifications((prev) =>
+        prev.map((n) => (n.id === readNotif.id ? { ...n, isUnread: false, isRead: true } : n))
+      );
+      if (
+        (readNotif.type === 'pain' || readNotif.type === 'alert') &&
+        (!readNotif.patientId || readNotif.patientId === currentPatient.id)
+      ) {
+        setPainClearedAtByPatient((prev) => ({
+          ...prev,
+          [currentPatient.id]: new Date().toISOString(),
+        }));
+      }
       setFetchedNotifications((prev) => prev.filter((n) => n.id !== readNotif.id));
       setLivePlanNotification((prev) => (prev?.id === readNotif.id ? null : prev));
+    };
+
+    const handlePainLockCleared = (payload) => {
+      if (payload?.patientId && payload.patientId !== currentPatient.id) return;
+      const clearedAt = payload?.clearedAt || new Date().toISOString();
+      setPainClearedAtByPatient((prev) => ({
+        ...prev,
+        [currentPatient.id]: clearedAt,
+      }));
+      setAllPatientNotifications((prev) =>
+        prev.map((n) =>
+          n.type === 'pain' || n.type === 'alert'
+            ? { ...n, isUnread: false, isRead: true }
+            : n
+        )
+      );
+      sounds.playSuccess();
+      setSwitchToast(`✅ ${doctorShort} updated your care plan — exercises unlocked!`);
+      setTimeout(() => setSwitchToast(''), 4500);
     };
 
     const handlePainLogsUpdated = (payload) => {
@@ -578,7 +801,17 @@ export default function PatientPortal({
     const handleVideoAssigned = ({ patientId, assignment, message }) => {
       if (patientId !== currentPatient.id || !assignment) return;
       sounds.playSuccess();
+      setPainClearedAtByPatient((prev) => ({
+        ...prev,
+        [currentPatient.id]: new Date().toISOString(),
+      }));
       const incomingKey = getExerciseDedupKey(assignment);
+      if (!['aiCoach', 'painCheckIn', 'register'].includes(activeOverlayRef.current)) {
+        setActiveOverlay('chatDrawer');
+      } else {
+        setSwitchToast(`🩺 New exercise allocated: ${assignment.title}`);
+        setTimeout(() => setSwitchToast(''), 5000);
+      }
 
       if (onUpdatePatient) {
         onUpdatePatient((prev) => {
@@ -622,25 +855,54 @@ export default function PatientPortal({
       }
     };
 
+    const handleChatCleared = (payload) => {
+      const pid = payload?.patientId || payload?.id;
+      if (pid !== currentPatient.id) return;
+      const nextMessages = Array.isArray(payload?.messages)
+        ? payload.messages
+        : payload?.welcomeMessage
+          ? [payload.welcomeMessage]
+          : [];
+      playfulWelcomeSentRef.current[currentPatient.id] = nextMessages.length > 0;
+      autoOpenedChatRef.current[currentPatient.id] = false;
+      setLiveMessagesByPatient((prev) => ({
+        ...prev,
+        [currentPatient.id]: nextMessages,
+      }));
+      setSeenDoctorCountByPatient((prev) => ({
+        ...prev,
+        [currentPatient.id]: 0,
+      }));
+      if (onUpdatePatient) {
+        onUpdatePatient((prev) =>
+          prev && prev.id === currentPatient.id ? { ...prev, messages: nextMessages } : prev
+        );
+      }
+    };
+
     socket.on('new_message', handleReceiveMessage);
+    socket.on('chat_cleared', handleChatCleared);
     socket.on('video_assigned', handleVideoAssigned);
     socket.on('plan_assigned_notification', handlePlanAssigned);
     socket.on('plan_notification', handlePlanAssigned);
     socket.on('new_notification', handlePlanAssigned);
     socket.on('notification_read', handleNotificationRead);
     socket.on('pain_logs_updated', handlePainLogsUpdated);
+    socket.on('pain_lock_cleared', handlePainLockCleared);
     socket.on('user_typing', handleUserTyping);
     socket.on('user_stop_typing', handleUserStopTyping);
 
     // 3. Cleanup on unmount or patient change
     return () => {
       socket.off('new_message', handleReceiveMessage);
+      socket.off('chat_cleared', handleChatCleared);
       socket.off('video_assigned', handleVideoAssigned);
       socket.off('plan_assigned_notification', handlePlanAssigned);
       socket.off('plan_notification', handlePlanAssigned);
       socket.off('new_notification', handlePlanAssigned);
       socket.off('notification_read', handleNotificationRead);
       socket.off('pain_logs_updated', handlePainLogsUpdated);
+      socket.off('pain_lock_cleared', handlePainLockCleared);
       socket.off('user_typing', handleUserTyping);
       socket.off('user_stop_typing', handleUserStopTyping);
       socket.emit('leave_patient_room', currentPatient.id);
@@ -896,20 +1158,34 @@ export default function PatientPortal({
     })
       .then((serverMsg) => {
         if (serverMsg?.id) {
+          const instantReply = serverMsg.instantReply || null;
+          if (instantReply) {
+            playfulWelcomeSentRef.current[currentPatient.id] = true;
+            sounds.playReceive();
+          }
+
           setLiveMessagesByPatient((prev) => {
             const patientLive = prev[currentPatient.id] || [];
+            let nextLive = patientLive.map((m) => (m.id === optimisticId ? serverMsg : m));
+            if (instantReply?.id && !nextLive.some((m) => m.id === instantReply.id)) {
+              nextLive = [...nextLive, instantReply];
+            }
             return {
               ...prev,
-              [currentPatient.id]: patientLive.map((m) => (m.id === optimisticId ? serverMsg : m))
+              [currentPatient.id]: nextLive,
             };
           });
 
           if (onUpdatePatient) {
             onUpdatePatient(prev => {
               if (!prev || prev.id !== currentPatient.id) return prev;
+              let nextMsgs = (prev.messages || []).map(m => m.id === optimisticId ? serverMsg : m);
+              if (instantReply?.id && !nextMsgs.some(m => m.id === instantReply.id)) {
+                nextMsgs = [...nextMsgs, instantReply];
+              }
               return {
                 ...prev,
-                messages: (prev.messages || []).map(m => m.id === optimisticId ? serverMsg : m)
+                messages: nextMsgs,
               };
             });
           }
@@ -977,9 +1253,11 @@ export default function PatientPortal({
               </span>
               {hasUnreadChatMessages && (
                 <span
-                  className="w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white animate-pulse shrink-0"
-                  title="New care team message"
-                />
+                  className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black ring-2 ring-white animate-pulse shrink-0"
+                  title={`${unreadDoctorMessagesCount} unread care team message(s)`}
+                >
+                  {unreadDoctorMessagesCount}
+                </span>
               )}
             </button>
 
@@ -1080,6 +1358,7 @@ export default function PatientPortal({
                         {activeVideosList?.[0] && (
                           <button
                             type="button"
+                            disabled={isHighPainPaused}
                             onClick={() => {
                               const match =
                                 activeVideosList.find(
@@ -1089,10 +1368,18 @@ export default function PatientPortal({
                                 ) || activeVideosList[0];
                               openAiCoachModal(match);
                             }}
-                            className="w-full py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold text-center transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                            className={`w-full py-2 rounded-lg text-xs font-bold text-center transition-colors flex items-center justify-center gap-1.5 ${
+                              isHighPainPaused
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300 cursor-not-allowed opacity-90'
+                                : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                            }`}
                           >
-                            <Play size={12} className="fill-current" />
-                            <span>Start Guided Exercise</span>
+                            {isHighPainPaused ? <Lock size={12} /> : <Play size={12} className="fill-current" />}
+                            <span>
+                              {isHighPainPaused
+                                ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                                : 'Start Guided Exercise'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -1123,7 +1410,42 @@ export default function PatientPortal({
           {/* COMPACT WORKSPACE: PROGRESS + EXERCISES + PAIN SUMMARY         */}
           {/* ============================================================== */}
           <div className="space-y-4 min-w-0 w-full">
-            
+
+            {/* High/Severe Pain Clinical Reassurance & Exercise Pause Banner */}
+            {isHighPainPaused && (
+              <div
+                role="alert"
+                className="relative z-10 rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-rose-50/95 via-amber-50/90 to-white/95 backdrop-blur-xl border border-rose-200 shadow-[0_12px_34px_rgba(225,29,72,0.12)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center shrink-0">
+                    <ShieldAlert size={22} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white">
+                        Safety Exercise Pause
+                      </span>
+                      <span className="text-[11px] font-bold text-rose-800">
+                        Level {pauseAlertLevel}/10 Pain Reported
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm font-semibold text-slate-900 mt-1.5 leading-relaxed">
+                      High pain detected (Level {pauseAlertLevel}/10). Please pause your currently planned exercises for today—do not push through sharp or severe pain. {doctorShort} has been notified and will prepare a gentler, lighter recovery plan for you shortly.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openChatDrawer}
+                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-800 border border-rose-200 text-xs font-extrabold shadow-xs transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <MessageSquare size={14} />
+                  <span>Message {doctorShort}</span>
+                </button>
+              </div>
+            )}
+
             {/* Real-time Care Plan Notification Banner (Rendered ONLY when zero overlays/popovers/drawers are active) */}
             {activePlanNotification && !effectiveOverlay && (() => {
               const bannerExercise =
@@ -1225,11 +1547,20 @@ export default function PatientPortal({
                     {bannerExercise && (
                       <button
                         type="button"
+                        disabled={isHighPainPaused}
                         onClick={() => openAiCoachModal(bannerExercise)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 hover:from-sky-500 hover:to-blue-600 text-white font-extrabold text-xs sm:text-sm shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
+                        className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm shadow-md transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                          isHighPainPaused
+                            ? 'bg-amber-400/20 text-amber-100 border border-amber-300/40 cursor-not-allowed'
+                            : 'bg-gradient-to-r from-sky-400 to-blue-500 hover:from-sky-500 hover:to-blue-600 text-white cursor-pointer active:scale-95'
+                        }`}
                       >
-                        <Play size={14} className="fill-current" />
-                        <span>Start Guided Exercise</span>
+                        {isHighPainPaused ? <Lock size={14} /> : <Play size={14} className="fill-current" />}
+                        <span>
+                          {isHighPainPaused
+                            ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                            : 'Start Guided Exercise'}
+                        </span>
                       </button>
                     )}
 
@@ -1541,11 +1872,20 @@ export default function PatientPortal({
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
                         <button
                           type="button"
+                          disabled={isHighPainPaused}
                           onClick={() => openAiCoachModal(activeExercise)}
-                          className="flex-1 py-2.5 px-4 rounded-xl font-extrabold text-xs sm:text-sm bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-md shadow-sky-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                          className={`flex-1 py-2.5 px-4 rounded-xl font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 ${
+                            isHighPainPaused
+                              ? 'bg-amber-50 text-amber-900 border border-amber-300 cursor-not-allowed shadow-none'
+                              : 'bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-md shadow-sky-600/20 cursor-pointer active:scale-95'
+                          }`}
                         >
-                          <Play size={15} className="fill-current" />
-                          <span>Start Guided Exercise</span>
+                          {isHighPainPaused ? <Lock size={15} /> : <Play size={15} className="fill-current" />}
+                          <span>
+                            {isHighPainPaused
+                              ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                              : 'Start Guided Exercise'}
+                          </span>
                         </button>
 
                         <button
@@ -1667,11 +2007,20 @@ export default function PatientPortal({
                       <div className="flex items-center gap-2 shrink-0 justify-end" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
+                          disabled={isHighPainPaused}
                           onClick={() => openAiCoachModal(exercise)}
-                          className="px-3 py-1.5 rounded-lg font-bold text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                          className={`px-3 py-1.5 rounded-lg font-bold text-xs border transition-all flex items-center gap-1.5 ${
+                            isHighPainPaused
+                              ? 'bg-amber-50 text-amber-900 border-amber-300 cursor-not-allowed'
+                              : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200 cursor-pointer active:scale-95'
+                          }`}
                         >
-                          <Play size={12} className="fill-current" />
-                          <span>Start Guided Exercise</span>
+                          {isHighPainPaused ? <Lock size={12} /> : <Play size={12} className="fill-current" />}
+                          <span>
+                            {isHighPainPaused
+                              ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                              : 'Start Guided Exercise'}
+                          </span>
                         </button>
 
                         <button
@@ -1805,6 +2154,11 @@ export default function PatientPortal({
                     <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-sky-100 text-sky-800 shrink-0">
                       Care Team
                     </span>
+                    {hasUnreadChatMessages && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
+                        {unreadDoctorMessagesCount} Unread
+                      </span>
+                    )}
                   </div>
                   {isDoctorTyping ? (
                     <p className="text-[11px] font-bold text-sky-700 animate-pulse truncate">
@@ -1822,7 +2176,8 @@ export default function PatientPortal({
                 type="button"
                 onClick={closeOverlay}
                 className="w-9 h-9 rounded-xl bg-slate-100/90 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                aria-label="Close chat drawer"
+                aria-label="Minimize chat drawer"
+                title="Minimize chat drawer"
               >
                 <X size={18} />
               </button>
@@ -2141,7 +2496,7 @@ export default function PatientPortal({
         />
       )}
 
-      {/* Post-Session / Manual Upper-Body Pain Body-Map Check-In Modal */}
+      {/* Post-Session / Login Upper-Body Pain Body-Map Check-In Modal */}
       {isPainModalOpen && (
         <PainCheckInModal
           key={`pain-checkin-${currentPatient.id}-${painModalMeta?.openSeq || 0}`}
@@ -2153,6 +2508,20 @@ export default function PatientPortal({
           exerciseId={painModalMeta?.exerciseId || null}
           exerciseTitle={painModalMeta?.exerciseTitle || null}
           onSaved={(res) => {
+            try {
+              sessionStorage.setItem(`virtuheal_presession_done_${currentPatient.id}`, '1');
+            } catch { }
+            const hasHighPain = Array.isArray(res?.created)
+              ? res.created.some((l) => Number(l.severity) >= 7 || l.sensation === 'Sharp')
+              : false;
+            if (hasHighPain) {
+              skipChatAutoOpenOnceRef.current[currentPatient.id] = true;
+            }
+            setPreSessionCompletedMap((prev) => ({
+              ...prev,
+              [currentPatient.id]: true,
+            }));
+            ensureDefaultDoctorWelcomeMessage(currentPatient);
             if (Array.isArray(res?.painLogs)) {
               const saved = saveStoredPainLogs(currentPatient.id, res.painLogs);
               setFetchedPainState({ patientId: currentPatient.id, logs: saved });
@@ -2162,12 +2531,35 @@ export default function PatientPortal({
                 );
               }
             }
+            if (res?.autoMessage) {
+              const autoMsg = res.autoMessage;
+              setLiveMessagesByPatient((prev) => {
+                const patientLive = prev[currentPatient.id] || [];
+                if (patientLive.some((m) => m.id === autoMsg.id)) return prev;
+                return {
+                  ...prev,
+                  [currentPatient.id]: [...patientLive, autoMsg],
+                };
+              });
+              if (onUpdatePatient) {
+                onUpdatePatient((prev) => {
+                  if (!prev || prev.id !== currentPatient.id) return prev;
+                  if (prev.messages?.some((m) => m.id === autoMsg.id)) return prev;
+                  return {
+                    ...prev,
+                    messages: [...(prev.messages || []), autoMsg],
+                  };
+                });
+              }
+            }
             setSwitchToast(
-              res?.savedLocally
-                ? 'Pain check-in saved & care team alert queued.'
-                : 'Pain check-in saved & Dr. care team notified.'
+              hasHighPain
+                ? `High pain alert sent to ${doctorShort}. Planned exercises paused safely.`
+                : res?.savedLocally
+                  ? 'Pain check-in saved & care team alert queued.'
+                  : 'Pain check-in saved & Dr. care team notified.'
             );
-            setTimeout(() => setSwitchToast(''), 3500);
+            setTimeout(() => setSwitchToast(''), 4000);
           }}
         />
       )}
