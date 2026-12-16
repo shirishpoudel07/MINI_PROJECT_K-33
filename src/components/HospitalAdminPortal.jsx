@@ -1001,18 +1001,6 @@ export default function HospitalAdminPortal({
           </nav>
 
           <div className="flex items-center gap-2">
-            {onExitToLanding && (
-              <button
-                type="button"
-                onClick={onExitToLanding}
-                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Back to Public Landing Portal"
-              >
-                <ArrowLeft size={14} />
-                <span className="hidden sm:inline">Portal Home</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={loadAdminData}
