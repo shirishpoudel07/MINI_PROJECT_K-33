@@ -21,9 +21,7 @@ import {
   ChevronRight,
   ChevronDown,
   Menu,
-  Globe,
   GraduationCap,
-  ExternalLink,
   HeartPulse,
 } from 'lucide-react';
 import DoctorProfileModal from './DoctorProfileModal';
@@ -51,8 +49,8 @@ export default function TopNav({
   currentDoctor = null,
   onLogout = null,
   onNotificationAction = null,
-  onOpenLanding = null,
-  onNavigateEnvironment = null
+  onOpenLanding: _onOpenLanding = null,
+  onNavigateEnvironment: _onNavigateEnvironment = null
 }) {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -609,18 +607,6 @@ export default function TopNav({
                   </button>
                 </div>
 
-                {/* Direct Landing Page Shortcut for Clinicians */}
-                <button
-                  type="button"
-                  onClick={() => onOpenLanding ? onOpenLanding() : onNavigateEnvironment && onNavigateEnvironment('landing')}
-                  className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-sky-50 text-slate-700 hover:text-sky-700 border border-slate-200 hover:border-sky-300 text-xs font-bold transition-all shadow-2xs active:scale-95 cursor-pointer"
-                  title="Preview Public Landing Page"
-                  id="doctor-to-landing-btn"
-                >
-                  <Globe size={13} className="text-sky-600" />
-                  <span>Landing Page</span>
-                </button>
-
                 {/* Mobile Navigation Menu Toggle (Doctor Mode) */}
                 <button
                   type="button"
@@ -896,22 +882,6 @@ export default function TopNav({
                           </div>
                           <ChevronRight size={14} className="text-slate-400 group-hover:translate-x-0.5 transition-transform" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsDoctorMenuOpen(false);
-                            if (onOpenLanding) onOpenLanding();
-                            else if (onNavigateEnvironment) onNavigateEnvironment('landing');
-                          }}
-                          className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 text-slate-700 hover:text-slate-900 flex items-center justify-between font-semibold transition-colors cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <Globe size={16} className="text-sky-600" />
-                            <span>Preview Public Landing Page</span>
-                          </div>
-                          <ExternalLink size={13} className="text-slate-400" />
-                        </button>
                       </div>
 
                       {/* Logout Row */}
@@ -977,20 +947,6 @@ export default function TopNav({
                     </div>
                   </div>
                 )}
-
-                {/* Return to Public Landing Page */}
-                <button
-                  type="button"
-                  onClick={() => onOpenLanding ? onOpenLanding() : onNavigateEnvironment && onNavigateEnvironment('landing')}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/80 hover:bg-white text-slate-700 hover:text-slate-900 border border-sky-900/10 hover:border-sky-500/40 text-xs font-bold transition-all shadow-2xs active:scale-95 cursor-pointer"
-                  title="Return to Public Landing Page"
-                  id="patient-to-landing-btn"
-                >
-                  <Globe size={13} className="text-sky-600" />
-                  <span className="hidden sm:inline">Landing Page</span>
-                </button>
-
-                <div className="h-6 w-px bg-slate-200 mx-0.5" />
 
                 {/* Sign Out Button (Patient Mode) */}
                 {onLogout && (
@@ -1158,19 +1114,6 @@ export default function TopNav({
               >
                 <GraduationCap size={14} className="text-sky-600" />
                 <span>Doctor Credentials & Degrees</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  if (onOpenLanding) onOpenLanding();
-                  else if (onNavigateEnvironment) onNavigateEnvironment('landing');
-                }}
-                className="w-full p-2.5 rounded-xl bg-white text-slate-700 border border-slate-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
-              >
-                <Globe size={14} className="text-sky-600" />
-                <span>Preview Public Landing Page</span>
               </button>
 
               {onLogout && (

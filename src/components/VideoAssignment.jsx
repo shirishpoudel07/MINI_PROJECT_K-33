@@ -324,8 +324,32 @@ export default function VideoAssignment({
         );
       }
     } catch (err) {
-      setYtResults([]);
-      setYtSearchError(err.message || 'Unable to query YouTube Data API v3.');
+      const tokens = String(rawTerm || '')
+        .toLowerCase()
+        .split(/\s+/)
+        .map((t) => t.replace(/[^a-z0-9]/g, ''))
+        .filter((t) => t.length >= 3);
+      const matchedFallback = (
+        tokens.length > 0
+          ? libraryVideos.filter((v) => {
+              const hay = `${v.title || ''} ${v.category || ''} ${v.targetJoint || ''} ${v.detectorKey || ''} ${v.instructions || ''}`.toLowerCase();
+              return tokens.some((tok) => hay.includes(tok));
+            })
+          : libraryVideos
+      );
+      const fallbackList = (matchedFallback.length > 0 ? matchedFallback : libraryVideos).map((v) => ({
+        ...v,
+        youtubeId: v.youtubeId || v.id,
+        channelTitle: v.channelTitle || v.category || 'Verified Clinical Rehab Library',
+        previewThumbnail: v.previewThumbnail || v.thumbnail,
+        isOfflineFallback: true,
+      }));
+      setYtResults(fallbackList.slice(0, 18));
+      setYtSearchError(
+        `${err.message || 'Unable to query YouTube Data API v3.'}${
+          fallbackList.length > 0 ? ' Showing matching verified exercises from your clinical library below.' : ''
+        }`
+      );
     } finally {
       setYtSearching(false);
     }
@@ -1878,7 +1902,7 @@ export default function VideoAssignment({
                       );
                       return (
                         <div
-                          key={yt.youtubeId}
+                          key={yt.youtubeId || yt.id}
                           className="rounded-xl bg-white border border-slate-200/90 hover:border-sky-300 shadow-2xs hover:shadow-sm overflow-hidden transition-all flex flex-col justify-between min-w-0"
                         >
                           <div
@@ -1902,9 +1926,15 @@ export default function VideoAssignment({
 
                           <div className="p-2 flex-1 flex flex-col justify-between gap-1.5 min-w-0">
                             <div className="min-w-0 space-y-1">
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 max-w-full truncate">
+                              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold border max-w-full truncate ${
+                                yt.isOfflineFallback
+                                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}>
                                 <CheckCircle2 size={9} className="shrink-0" />
-                                <span className="truncate">Camera-Trackable</span>
+                                <span className="truncate">
+                                  {yt.isOfflineFallback ? 'Verified Clinical Fallback' : 'Camera-Trackable'}
+                                </span>
                               </span>
                               <h4 className="text-[11px] font-extrabold text-slate-900 leading-tight line-clamp-2">
                                 {yt.title}

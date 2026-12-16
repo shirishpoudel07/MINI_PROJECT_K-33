@@ -117,7 +117,28 @@ export async function searchClinicalYouTubeVideos(
   const resp = await fetch(endpoint);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(data?.error?.message || `YouTube API request failed (HTTP ${resp.status}).`);
+    const apiMsg = String(data?.error?.message || '').trim();
+    const apiStatus = String(data?.error?.status || '').trim();
+    const apiReasons = (Array.isArray(data?.error?.errors) ? data.error.errors : [])
+      .map((e) => e?.reason)
+      .filter(Boolean);
+
+    if (
+      resp.status === 403 &&
+      (apiStatus === 'PERMISSION_DENIED' ||
+        apiMsg.toLowerCase().includes('permission denied on the service') ||
+        apiReasons.includes('forbidden'))
+    ) {
+      throw new Error(
+        'YouTube API returned 403 Permission Denied: enable "YouTube Data API v3" (youtube.googleapis.com) in Google Cloud Console and allow it under API Key Restrictions.'
+      );
+    }
+    if (resp.status === 403 && apiReasons.includes('quotaExceeded')) {
+      throw new Error(
+        'YouTube Data API daily quota exceeded for this key. Showing verified local clinical exercises below.'
+      );
+    }
+    throw new Error(apiMsg || `YouTube API request failed (HTTP ${resp.status}).`);
   }
 
   const rawItems = Array.isArray(data.items) ? data.items : [];

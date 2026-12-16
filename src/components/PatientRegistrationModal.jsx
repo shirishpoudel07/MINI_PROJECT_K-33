@@ -29,7 +29,7 @@ const verifiedDoctors = [
     name: 'Dr. Sarah Lin, MD',
     title: 'Orthopedic Surgeon & Sports Medicine Director',
     clinic: 'Metropolitan Orthopedic Institute',
-    avatar: 'https://images.unsplash.com/photo-1594824813511-6677f547c87c?auto=format&fit=crop&w=800&q=80',
+    avatar: '/assets/dr-sarah-lin.jpg',
     specialty: 'Ligamentous Repair & Joint Preservation'
   },
   {

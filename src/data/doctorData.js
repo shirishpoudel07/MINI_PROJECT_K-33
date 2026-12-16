@@ -94,7 +94,7 @@ export const initialVerifiedDoctors = [
     license: 'MA-MD-088192',
     npi: '1472839102',
     status: 'Active • Board Certified Orthopedic Surgeon',
-    avatar: 'https://images.unsplash.com/photo-1594824813511-6677f547c87c?auto=format&fit=crop&w=800&q=80',
+    avatar: '/assets/dr-sarah-lin.jpg',
     specialties: [
       'Total Knee & Hip Replacement (Robotic-Assisted)',
       'Complex ACL & Multi-Ligament Knee Reconstruction',

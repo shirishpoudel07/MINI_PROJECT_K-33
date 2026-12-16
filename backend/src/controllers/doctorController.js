@@ -37,7 +37,7 @@ export const INITIAL_HOSPITAL_DOCTORS = [
     title: 'Orthopedic Surgeon & Sports Medicine Director',
     department: 'Department of Orthopedic Surgery & Joint Preservation',
     clinic: 'Metropolitan Orthopedic Institute',
-    avatar: 'https://images.unsplash.com/photo-1594824813511-6677f547c87c?auto=format&fit=crop&w=800&q=80',
+    avatar: '/assets/dr-sarah-lin.jpg',
     status: 'active',
     isActive: true,
     lastActiveAt: null,
@@ -70,8 +70,14 @@ export function sanitizeDoctor(doc) {
   const { passwordHash: _ignoredHash, pin: _ignoredPin, ...safe } = doc;
   const active = isDoctorActive(doc);
   const resolvedSpecialty = doc.specialty || doc.specialization || 'General Upper-Body';
+  const rawAvatar = String(doc.avatar || '').trim();
+  const safeAvatar =
+    doc.id === 'doc_2' && (!rawAvatar || rawAvatar.includes('1594824813511'))
+      ? '/assets/dr-sarah-lin.jpg'
+      : rawAvatar;
   return {
     ...safe,
+    avatar: safeAvatar,
     specialty: resolvedSpecialty,
     isActive: active,
     status: active ? 'active' : 'suspended',
@@ -192,7 +198,7 @@ export async function ensureInitialDoctorsSeeded() {
   if (doctorSeedPromise) return doctorSeedPromise;
   doctorSeedPromise = (async () => {
     const existing = await prisma.doctor.findMany({
-      select: { id: true, email: true, pin: true, passwordHash: true },
+      select: { id: true, email: true, pin: true, passwordHash: true, avatar: true },
     });
     const existingById = new Map(existing.map((d) => [d.id, d]));
     const existingEmails = new Set(existing.map((d) => (d.email || '').toLowerCase()));
@@ -202,6 +208,15 @@ export async function ensureInitialDoctorsSeeded() {
       const cleanEmail = (d.email || '').toLowerCase();
       const found = existingById.get(d.id);
       if (found) {
+        if (
+          d.id === 'doc_2' &&
+          (!found.avatar || String(found.avatar).includes('1594824813511'))
+        ) {
+          await prisma.doctor.update({
+            where: { id: found.id },
+            data: { avatar: d.avatar },
+          });
+        }
         const hasHash = Boolean(String(found.passwordHash || '').trim());
         const hasPin = Boolean(String(found.pin || '').trim());
 
