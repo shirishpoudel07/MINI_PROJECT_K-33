@@ -77,35 +77,35 @@ function playRepHarmonicChime(currentRep, totalReps) {
         const gain = ctx.createGain();
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-        gain.gain.setValueAtTime(0.09, now + idx * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.38);
+        gain.gain.setValueAtTime(0.42, now + idx * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.42);
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.start(now + idx * 0.09);
-        osc.stop(now + idx * 0.09 + 0.38);
+        osc.stop(now + idx * 0.09 + 0.42);
       });
     } else {
       const osc1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
-      osc1.type = 'sine';
-      osc1.frequency.setValueAtTime(587.33, now);
-      gain1.gain.setValueAtTime(0.08, now);
-      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(622.25, now);
+      gain1.gain.setValueAtTime(0.38, now);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
       osc1.connect(gain1);
       gain1.connect(ctx.destination);
       osc1.start(now);
-      osc1.stop(now + 0.12);
+      osc1.stop(now + 0.14);
 
       const osc2 = ctx.createOscillator();
       const gain2 = ctx.createGain();
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(880, now + 0.07);
-      gain2.gain.setValueAtTime(0.09, now + 0.07);
-      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(932.33, now + 0.07);
+      gain2.gain.setValueAtTime(0.44, now + 0.07);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
       osc2.connect(gain2);
       gain2.connect(ctx.destination);
       osc2.start(now + 0.07);
-      osc2.stop(now + 0.26);
+      osc2.stop(now + 0.30);
     }
   } catch {
     // Ignore audio context autoplay restriction
@@ -323,7 +323,7 @@ export default function AiMotionCoachModal({
   // Split-Screen & PiP Reference State
   const [visionMode, setVisionMode] = useState(isHandExercise ? 'hands' : 'pose');
   const [preferredArm, setPreferredArm] = useState('auto'); // 'auto' | 'left' | 'right'
-  const [viewLayout, setViewLayout] = useState('split'); // 'split' (side-by-side) | 'focus' (PiP) | 'webcam'
+  const [viewLayout, setViewLayout] = useState('focus'); // 'focus' (fullscreen cam + optional PiP) | 'split' | 'webcam'
   const [isReferenceCollapsed, setIsReferenceCollapsed] = useState(false);
 
   const [cameraError, setCameraError] = useState('');
@@ -393,10 +393,12 @@ export default function AiMotionCoachModal({
 
       try {
         window.speechSynthesis.cancel();
+        window.speechSynthesis.resume?.();
         const utterance = new SpeechSynthesisUtterance(text);
         if (naturalVoiceRef.current) utterance.voice = naturalVoiceRef.current;
-        utterance.rate = 1.0;
-        utterance.pitch = 1.04;
+        utterance.volume = 1.0;
+        utterance.rate = 1.02;
+        utterance.pitch = 1.06;
         window.speechSynthesis.speak(utterance);
       } catch {
         // Voice synthesis fallback
@@ -433,17 +435,17 @@ export default function AiMotionCoachModal({
 
       if (repNum >= targetReps) {
         speakFeedback(
-          `Outstanding! You completed all ${targetReps} reps! Please rate your post-session pain.`,
+          `Great job! All ${targetReps} reps completed!`,
           true
         );
         setIsAiJudgedCorrect(true);
         setAutoCompleteCountdown(4);
       } else {
         const phrases = [
-          `Good job! Rep ${repNum}.`,
-          `Rep ${repNum}. Great form!`,
-          `Nice control, that's ${repNum}.`,
-          `${repNum}. Keep going smoothly.`,
+          `Rep ${repNum}! Good job!`,
+          `${repNum}! Nice form!`,
+          `Rep ${repNum}! Keep going!`,
+          `Awesome! That is ${repNum}!`,
         ];
         speakFeedback(phrases[repNum % phrases.length], true);
       }
@@ -833,8 +835,17 @@ export default function AiMotionCoachModal({
           const h = canvasEl.height;
           ctx.clearRect(0, 0, w, h);
 
+          // Mirror video frame and hand skeleton together on the single canvas
+          ctx.save();
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+          if (videoEl && videoEl.readyState >= 2) {
+            ctx.drawImage(videoEl, 0, 0, w, h);
+          }
+
           const hands = results?.landmarks || [];
           if (hands.length === 0) {
+            ctx.restore();
             if (now - lastUi >= 120) {
               lastUi = now;
               setHandMetrics((prev) => ({
@@ -938,15 +949,15 @@ export default function AiMotionCoachModal({
                 handShape = 'Closed Fist ✊';
               }
 
-              // Real Hand Grip Rep Counter: OPEN -> CLOSED/PINCH -> OPEN (+1 rep)
+              // Real Hand Grip Rep Counter: OPEN -> CLOSED/PINCH -> OPEN (+1 rep, anti-wave guard)
               const hrs = handRepStateRef.current;
-              const isOpenPose = gripType === 'OPEN_PALM' || gripType === 'WIDE_GRIP';
+              const isOpenPose = (gripType === 'OPEN_PALM' || gripType === 'WIDE_GRIP') && allAligned;
               const isClosedPose = gripType === 'CLOSED_FIST' || gripType === 'PINCH_GRIP';
               if (hrs.stage === 'OPEN') {
                 hrs.openFrames = 0;
                 if (isClosedPose) {
                   hrs.closedFrames += 1;
-                  if (hrs.closedFrames >= 2) {
+                  if (hrs.closedFrames >= 3) {
                     hrs.stage = 'CLOSED';
                     hrs.closedFrames = 0;
                   }
@@ -957,7 +968,7 @@ export default function AiMotionCoachModal({
                 hrs.closedFrames = 0;
                 if (isOpenPose) {
                   hrs.openFrames += 1;
-                  if (hrs.openFrames >= 2 && now - hrs.lastRepMs >= 450) {
+                  if (hrs.openFrames >= 3 && now - hrs.lastRepMs >= 650) {
                     hrs.stage = 'OPEN';
                     hrs.openFrames = 0;
                     hrs.repCount += 1;
@@ -995,6 +1006,7 @@ export default function AiMotionCoachModal({
               });
             }
           });
+          ctx.restore();
         };
 
         rafId = requestAnimationFrame(loop);
@@ -1134,6 +1146,27 @@ export default function AiMotionCoachModal({
                 <span>{isReferenceCollapsed ? 'Show Guide' : 'Hide Guide'}</span>
               </button>
             </div>
+
+            {/* Active Arm Selector (Auto / Left / Right) */}
+            {visionMode === 'pose' && (
+              <div className="flex items-center bg-slate-850 p-1 rounded-xl border border-slate-700">
+                {['auto', 'left', 'right'].map((armOpt) => (
+                  <button
+                    key={armOpt}
+                    type="button"
+                    onClick={() => setPreferredArm(armOpt)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold uppercase transition-all cursor-pointer ${
+                      preferredArm === armOpt
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title={`Track ${armOpt} arm`}
+                  >
+                    {armOpt}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Pose vs Hands */}
             <div className="hidden sm:flex items-center bg-slate-850 p-1 rounded-xl border border-slate-700">
@@ -1311,14 +1344,16 @@ export default function AiMotionCoachModal({
                             ? `${handMetrics.handShape} • ${handMetrics.alignmentVerdict}`
                             : 'Acquiring Hand...'
                           : telemetry.outOfFrame
-                            ? (telemetry.feedback || 'Keep arm in frame')
-                            : telemetry.formSeverity === 'error' || telemetry.formSeverity === 'warning'
-                              ? (telemetry.formStatusLabel || telemetry.feedback || 'Adjust Form')
-                              : 'Optimal Alignment'}
+                            ? (telemetry.feedback || 'Adjusting / Out of frame — keep shoulders, elbows & wrists in view')
+                            : !telemetry.gatePassed
+                              ? `Getting Ready — Hold starting position (${telemetry.gateProgress ?? 0}%)`
+                              : telemetry.formSeverity === 'error' || telemetry.formSeverity === 'warning'
+                                ? `Tracking Active • ${telemetry.formStatusLabel || telemetry.feedback || 'Adjust Form'}`
+                                : 'Tracking Active • Optimal Alignment'}
                       </span>
                     </div>
 
-                    {visionMode === 'pose' && telemetry.gatePassed && telemetry.angle !== null && (
+                    {visionMode === 'pose' && !telemetry.outOfFrame && telemetry.angle !== null && (
                       <div className="px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-700/80 backdrop-blur-md text-xs font-black text-white shadow-lg flex items-center gap-2">
                         <span className="text-slate-400 uppercase text-[10px]">{config.metricLabel}:</span>
                         <span className="font-mono text-sm" style={{ color: telemetry.statusColor }}>
@@ -1354,7 +1389,13 @@ export default function AiMotionCoachModal({
                   {/* Right HUD: Rep Counter + Peak ROM */}
                   <div className="flex items-center gap-2 pointer-events-auto">
                     {visionMode === 'pose' && (
-                      <div className="flex items-center gap-2.5 bg-slate-950/90 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/80 shadow-lg">
+                      <div
+                        className={`flex items-center gap-2.5 backdrop-blur-md px-3 py-1.5 rounded-xl border shadow-lg transition-all duration-150 ${
+                          repCountedFlash
+                            ? 'bg-emerald-500/25 border-emerald-400 ring-2 ring-emerald-400/75 scale-105'
+                            : 'bg-slate-950/90 border-slate-700/80'
+                        }`}
+                      >
                         <div className="text-right">
                           <span className="text-[9px] uppercase font-bold text-slate-400 block leading-none">
                             Reps
@@ -1429,100 +1470,13 @@ export default function AiMotionCoachModal({
                     autoPlay
                     playsInline
                     muted
-                    className="absolute inset-0 w-full h-full object-contain scale-x-[-1]"
+                    className="absolute inset-0 w-full h-full object-contain opacity-0 pointer-events-none"
                   />
 
                   <canvas
                     ref={canvasRef}
-                    className="absolute inset-0 w-full h-full object-contain pointer-events-none z-10 scale-x-[-1]"
+                    className="relative z-10 w-full h-full object-contain pointer-events-none"
                   />
-
-                  {/* Live OpenCV Action Color Key (Bottom-Left) */}
-                  {sessionStage === 'active' && visionMode === 'pose' && !cameraError && (
-                    <div className="absolute left-3 bottom-3 z-20 pointer-events-none hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-slate-700/80 text-[10px] font-bold text-slate-200 shadow-lg">
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-green-700 border border-green-400" />
-                        <span>Target / Optimal</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-yellow-600 border border-yellow-400" />
-                        <span>Moving / Caution</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-red-400" />
-                        <span>Fix Form</span>
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Live Vertical Rep Progress Bar (Right Edge of Video) */}
-                  {sessionStage === 'active' && visionMode === 'pose' && !cameraError && (
-                    <div
-                      className={`absolute right-3 top-16 z-20 pointer-events-none flex flex-col items-center gap-1.5 px-2.5 py-2.5 rounded-2xl backdrop-blur-md border shadow-xl transition-all duration-150 ${
-                        repCountedFlash
-                          ? 'bg-emerald-500/30 border-emerald-400 ring-2 ring-emerald-400/80 scale-105'
-                          : 'bg-slate-950/85 border-slate-700/80'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPreferredArm((prev) =>
-                            prev === 'auto' ? 'left' : prev === 'left' ? 'right' : 'auto'
-                          )
-                        }
-                        title="Toggle active tracked arm (Auto / Left / Right)"
-                        className={`pointer-events-auto cursor-pointer px-1.5 py-0.5 rounded-md text-[10px] font-black font-mono border transition-colors ${
-                          repCountedFlash
-                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                            : preferredArm !== 'auto'
-                              ? 'bg-blue-600 text-white border-blue-400'
-                              : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
-                        }`}
-                      >
-                        {preferredArm === 'auto'
-                          ? `${telemetry.activeSide === 'left' ? 'L' : 'R'}·AUTO`
-                          : preferredArm === 'left'
-                            ? 'L·LOCK'
-                            : 'R·LOCK'}
-                      </button>
-
-                      <div className="relative w-3.5 h-32 rounded-full bg-slate-800/90 border border-slate-700 overflow-hidden flex flex-col justify-end">
-                        <div
-                          className={`w-full rounded-full transition-all duration-100 ${
-                            repCountedFlash
-                              ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.9)]'
-                              : telemetry.stage === 'UP'
-                                ? 'bg-emerald-400'
-                                : 'bg-sky-400'
-                          }`}
-                          style={{
-                            height: `${repCountedFlash ? 100 : Math.min(100, Math.max(0, telemetry.romProgress ?? 0))}%`,
-                          }}
-                        />
-                      </div>
-
-                      <span
-                        className={`text-[11px] font-mono font-black ${
-                          repCountedFlash ? 'text-emerald-300' : 'text-white'
-                        }`}
-                      >
-                        {Math.min(100, Math.max(0, telemetry.romProgress ?? 0))}%
-                      </span>
-
-                      <span
-                        className={`text-[9px] font-black uppercase tracking-wider text-center leading-tight max-w-[64px] ${
-                          repCountedFlash
-                            ? 'text-emerald-300'
-                            : telemetry.stage === 'UP'
-                              ? 'text-emerald-400'
-                              : 'text-slate-300'
-                        }`}
-                      >
-                        {repCountedFlash ? 'REP COUNTED!' : telemetry.stage === 'UP' ? 'UP' : 'READY'}
-                      </span>
-                    </div>
-                  )}
 
                   {/* Positioning Gate Setup Overlay */}
                   {sessionStage === 'active' &&
@@ -1591,31 +1545,17 @@ export default function AiMotionCoachModal({
                       </div>
                     )}
 
-                  {/* Bottom-Left Live Debug Pill + Real-Time PT Feedback Banner */}
-                  <div className="absolute bottom-3 left-3 right-3 z-20 pointer-events-none flex flex-col items-start gap-1.5">
-                    {visionMode === 'pose' && sessionStage === 'active' && (
-                      <div className="px-2.5 py-1 rounded-lg bg-slate-950/85 border border-slate-700/80 backdrop-blur-md text-[11px] font-mono font-bold text-slate-100 shadow-lg flex items-center gap-2">
-                        <span>
-                          Angle: {telemetry.angle !== null ? `${telemetry.angle}${metricUnit}` : '--'}
-                        </span>
-                        <span className="text-slate-600">|</span>
-                        <span>Stage: {telemetry.stage || 'DOWN'}</span>
-                        <span className="text-slate-600">|</span>
-                        <span className={telemetry.trackingOk ? 'text-emerald-400' : 'text-amber-400'}>
-                          Tracking: {telemetry.trackingOk ? 'OK' : 'Lost'}
-                        </span>
-                      </div>
-                    )}
-
+                  {/* Clean Single Bottom Feedback Pill */}
+                  <div className="absolute bottom-3 left-3 right-3 z-20 pointer-events-none flex justify-center">
                     <div
-                      className={`w-full px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-xl backdrop-blur-md flex items-center gap-2.5 border transition-all ${statusBadgeStyle.bg} ${statusBadgeStyle.border} ${statusBadgeStyle.text}`}
+                      className={`max-w-xl px-4 py-2 rounded-xl text-xs font-extrabold shadow-xl backdrop-blur-md flex items-center gap-2 border transition-all ${statusBadgeStyle.bg} ${statusBadgeStyle.border} ${statusBadgeStyle.text}`}
                     >
                       {telemetry.formSeverity === 'error' ? (
-                        <AlertCircle size={16} className="text-rose-400 shrink-0" />
+                        <AlertCircle size={15} className="text-rose-400 shrink-0" />
                       ) : telemetry.formSeverity === 'warning' ? (
-                        <AlertTriangle size={16} className="text-amber-400 shrink-0" />
+                        <AlertTriangle size={15} className="text-amber-400 shrink-0" />
                       ) : (
-                        <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+                        <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
                       )}
                       <span className="truncate">
                         {visionMode === 'hands' ? handMetrics.feedback : telemetry.feedback}
@@ -1728,6 +1668,21 @@ export default function AiMotionCoachModal({
                       <span className="text-[10px] text-slate-400 font-bold uppercase block">Peak ROM</span>
                       <span className="text-lg font-black font-mono text-sky-400">
                         {telemetry.peakRom !== null ? `${telemetry.peakRom}${metricUnit}` : '--'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Target Range</span>
+                      <span className="text-sm font-black font-mono text-emerald-400">
+                        {telemetry.targetMinDeg ?? 75}&deg;&ndash;{telemetry.targetMaxDeg ?? 135}&deg;
+                      </span>
+                    </div>
+                    <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Posture</span>
+                      <span className={`text-xs font-black font-mono ${telemetry.formSeverity === 'error' ? 'text-amber-400' : 'text-sky-300'}`}>
+                        Torso {telemetry.torsoLeanDeg ?? 0}&deg; &bull; Head {telemetry.headForwardDeg > 0 ? `+${telemetry.headForwardDeg}` : telemetry.headForwardDeg ?? 0}&deg;
                       </span>
                     </div>
                   </div>

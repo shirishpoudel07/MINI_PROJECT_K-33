@@ -16,6 +16,14 @@ export const availableVideos = CORE_DEFAULT_EXERCISES.map((ex) => ({ ...ex }));
 
 export const DEPRECATED_EXERCISE_IDS = REMOVED_EXERCISE_IDENTIFIERS;
 
+export function sanitizeClinicalNote(rawNote, fallbackNote = 'Perform controlled repetitions within comfort range.') {
+  const cleaned = String(rawNote ?? '').trim();
+  if (!cleaned || /^[,.;:\-–—_\s]+$/.test(cleaned) || cleaned.toLowerCase() === 'n/a') {
+    return fallbackNote;
+  }
+  return cleaned;
+}
+
 export const getExerciseDedupKey = (ex) => {
   if (!ex) return null;
   const rawVideoId = typeof ex === 'object' ? String(ex.videoId || '').trim() : '';
@@ -173,14 +181,15 @@ export function normalizeAssignedExercises(rawList, fallbackList = [], adminVide
         jointName: verified.jointName || verified.target || verified.title,
         jointAngleSummary: verified.jointAngleSummary || verified.metricLabel,
         metricLabel: verified.metricLabel,
+        guidedMode: verified.detectorKey || verified.id,
         instructions: isGymOrLegacyVideo({ notes: v.instructions || v.notes })
           ? verified.instructions
-          : (v.instructions || v.notes || verified.instructions),
+          : sanitizeClinicalNote(v.instructions || v.notes, verified.instructions),
         sets: Number(v.sets) || Number(v.defaultSets) || verified.sets,
         reps: Number(v.reps) || Number(v.defaultReps) || verified.reps,
         notes: isGymOrLegacyVideo({ notes: v.notes || v.instructions })
           ? verified.instructions
-          : (v.notes || v.instructions || verified.instructions),
+          : sanitizeClinicalNote(v.notes || v.instructions, verified.instructions),
         completionCount: Number(v.completionCount) || 0,
       };
     })

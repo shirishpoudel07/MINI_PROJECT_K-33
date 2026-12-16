@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Search, ChevronRight, ChevronLeft, Users, X, AlertTriangle } from 'lucide-react';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
-import { evaluatePainRedFlags, evaluateHighPainSafetyLock } from '../utils/painAnalytics';
+import { evaluateHighPainSafetyLock } from '../utils/painAnalytics';
 
 function HighlightText({ text, query }) {
   if (!query || !query.trim()) return <>{text}</>;
@@ -23,22 +23,8 @@ function HighlightText({ text, query }) {
   );
 }
 
-function getPatientUnreadCount(patient) {
-  const notifs = Array.isArray(patient?.notifications) ? patient.notifications : [];
-  const unreadNotifs = notifs.filter((n) => n && n.isUnread !== false && n.isRead !== true).length;
-  if (unreadNotifs > 0) return unreadNotifs;
-
-  const msgs = Array.isArray(patient?.messages) ? patient.messages : [];
-  let trailingPatientMsgs = 0;
-  for (let i = msgs.length - 1; i >= 0; i -= 1) {
-    const sender = msgs[i]?.sender || msgs[i]?.sender_id || '';
-    if (sender === 'patient' || (sender && sender !== 'doctor')) {
-      trailingPatientMsgs += 1;
-    } else {
-      break;
-    }
-  }
-  return trailingPatientMsgs;
+function getPatientUnreadCount(patient, unreadCounts = {}) {
+  return Math.max(0, Number(unreadCounts?.[patient?.id] || 0));
 }
 
 export default function Sidebar({
@@ -46,6 +32,7 @@ export default function Sidebar({
   selectedPatientId,
   onSelectPatient,
   currentDoctor = null,
+  unreadCounts = {},
 }) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -89,14 +76,18 @@ export default function Sidebar({
           {assignedPatients.map((pt) => {
             const isSelected = selectedPatientId === pt.id;
             const initials = pt.name?.split(' ').map((n) => n[0]).join('').slice(0, 2) || 'PT';
-            const painAlert = evaluatePainRedFlags(pt?.painLogs ?? []);
+            const painLock = evaluateHighPainSafetyLock({
+              painLogs: pt?.painLogs ?? [],
+              activeVideos: pt?.activeVideos ?? [],
+              notifications: pt?.notifications ?? [],
+            });
             const statusDotClass =
               pt.isActive === false || pt.status === 'deactivated'
                 ? 'bg-slate-400'
-                : painAlert.isRedFlag
-                  ? 'bg-rose-500'
+                : painLock.isPaused
+                  ? 'bg-rose-600 animate-pulse'
                   : 'bg-emerald-500';
-            const unreadCount = isSelected ? 0 : getPatientUnreadCount(pt);
+            const unreadCount = isSelected ? 0 : getPatientUnreadCount(pt, unreadCounts);
 
             return (
               <button
@@ -205,7 +196,6 @@ export default function Sidebar({
           <ul className="space-y-2">
             {filteredPatients.map((patient) => {
               const isSelected = selectedPatientId === patient.id;
-              const painAlert = evaluatePainRedFlags(patient?.painLogs ?? []);
               const painLock = evaluateHighPainSafetyLock({
                 painLogs: patient?.painLogs ?? [],
                 activeVideos: patient?.activeVideos ?? [],
@@ -217,10 +207,8 @@ export default function Sidebar({
                 ? 'bg-slate-400'
                 : hasHighPainLock
                   ? 'bg-rose-600 animate-pulse'
-                  : painAlert.isRedFlag
-                    ? 'bg-rose-500'
-                    : 'bg-emerald-500';
-              const unreadCount = isSelected ? 0 : getPatientUnreadCount(patient);
+                  : 'bg-emerald-500';
+              const unreadCount = isSelected ? 0 : getPatientUnreadCount(patient, unreadCounts);
               const initials =
                 patient.name?.split(' ').map((n) => n[0]).join('').slice(0, 2) || 'PT';
 
@@ -257,9 +245,7 @@ export default function Sidebar({
                               ? 'Inactive patient'
                               : hasHighPainLock
                                 ? `High Pain Alert (${painLock.latestLevel}/10) — Needs Lighter Plan`
-                                : painAlert.isRedFlag
-                                  ? 'High Pain Alert'
-                                  : 'Active patient'
+                                : 'Active patient'
                           }
                         />
                       </div>
@@ -285,10 +271,10 @@ export default function Sidebar({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {(hasHighPainLock || painAlert.isRedFlag) && (
+                      {hasHighPainLock && (
                         <span
                           className="w-5 h-5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center"
-                          title={hasHighPainLock ? `High Pain Alert (${painLock.latestLevel}/10)` : 'High Pain Alert'}
+                          title={`High Pain Alert (${painLock.latestLevel}/10)`}
                         >
                           <AlertTriangle size={11} />
                         </span>

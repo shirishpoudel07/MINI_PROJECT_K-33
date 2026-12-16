@@ -4,9 +4,11 @@ import {
   FRAME_MIN_BOUND,
   HUD_COLORS,
   HYSTERESIS_FRAMES,
+  POSITIONING_GATE_MS,
   REP_COOLDOWN_MS,
   VISIBILITY_THRESHOLD,
 } from '../data/verifiedExercises.js';
+import { resolveUpperBodyExerciseConfig } from '../config/upperBodyRehabConfig.js';
 
 export const CLINICAL_MODES = {
   DYNAMIC_ROM: 'DYNAMIC_ROM',
@@ -14,10 +16,11 @@ export const CLINICAL_MODES = {
   CERVICAL_MOBILITY: 'CERVICAL_MOBILITY',
 };
 
-export const MIN_CONTROLLED_REP_MS = 500; // >= 0.50s rep prevents glitch spikes while counting natural human reps
-export const CERVICAL_PEAK_HOLD_MS = 220; // brief hold at >= 20° tilt
+export const MIN_CONTROLLED_REP_MS = 320; // natural controlled tempo while rejecting instant flickers
+export const DYNAMIC_PEAK_HOLD_MS = 0; // immediate peak confirmation on hysteresis frames
+export const CERVICAL_PEAK_HOLD_MS = 180;
 export const WARNING_DEBOUNCE_MS = 3500;
-export const EFFECTIVE_VISIBILITY_MIN = Math.max(0.4, VISIBILITY_THRESHOLD);
+export const EFFECTIVE_VISIBILITY_MIN = Math.max(0.32, VISIBILITY_THRESHOLD);
 
 /**
  * Exact 2D interior angle (in degrees, [0, 180]) at vertex b formed by points a-b-c.
@@ -87,18 +90,19 @@ export function calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio
 }
 
 /**
- * Strict visibility check (visibility >= 0.6) inside normalized frame bounds.
+ * Strict visibility check inside normalized camera frame margins.
  */
-export function isLandmarkInCameraFrame(pt, minVis = EFFECTIVE_VISIBILITY_MIN) {
+export function isLandmarkInCameraFrame(
+  pt,
+  minVis = EFFECTIVE_VISIBILITY_MIN,
+  minBound = FRAME_MIN_BOUND,
+  maxBound = FRAME_MAX_BOUND,
+  maxYBound = maxBound
+) {
   if (!pt || typeof pt.x !== 'number' || typeof pt.y !== 'number') return false;
   const vis = pt.visibility ?? 0;
   if (vis < minVis) return false;
-  return (
-    pt.x >= FRAME_MIN_BOUND &&
-    pt.x <= FRAME_MAX_BOUND &&
-    pt.y >= FRAME_MIN_BOUND &&
-    pt.y <= FRAME_MAX_BOUND
-  );
+  return pt.x >= minBound && pt.x <= maxBound && pt.y >= minBound && pt.y <= maxYBound;
 }
 
 /**
@@ -151,16 +155,21 @@ export function smoothLandmarksEMA(rawLandmarks, prevSmoothed, alpha = EMA_ALPHA
 
 export function createEvaluatorState() {
   return {
-    gatePassed: true,
+    gatePassed: false,
     gateStartMs: null,
-    gateProgress: 100,
+    gateProgress: 0,
+    trackingState: 'READY_CHECK', // 'READY_CHECK' | 'ACTIVE_TRACKING' | 'OUT_OF_FRAME'
+    readyPrevPoints: null,
     activeSide: 'right',
     stage: 'DOWN', // 'DOWN' | 'UP'
     phase: 'IDLE', // 'IDLE' | 'MOVING' | 'PEAK_HOLD'
-    armed: true,
-    baselineFrames: 1,
+    armed: false,
+    baselineFrames: 0,
     baselineSamples: [],
     calibratedRestAngle: null,
+    minRomInCycle: null,
+    maxRomInCycle: null,
+    prevArmPoints: {},
     repStartMs: null,
     peakEnteredMs: null,
     upFrames: 0,
@@ -176,6 +185,7 @@ export function createEvaluatorState() {
     failureReason: null,
     repCount: 0,
     peakRom: null,
+    smoothedAngle: null,
     lastFrameMs: null,
     formWarningsCount: 0,
     activeWarningKey: null,
@@ -258,15 +268,55 @@ function recordDebouncedWarning(state, warningKey, nowMs) {
 }
 
 /**
- * Evaluate live compensatory movement patterns:
- * - Shoulder Hike / Shrug Check (left vs right vertical shoulder diff relative to torso width/scale)
- * - Torso Lean Check (> 12° lean of shoulder midpoint -> hip midpoint relative to vertical)
+ * Compute head/neck deviation angle (signed degrees) relative to torso/vertical.
  */
-export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 1) {
+export function calculateHeadAlignmentDeg(lm, aspectRatio = 1) {
+  if (!lm || !lm[11] || !lm[12]) return 0;
+  const midS = { x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2 };
+  const hasEars =
+    isLandmarkInCameraFrame(lm[7], 0.28) && isLandmarkInCameraFrame(lm[8], 0.28);
+  const headPt = hasEars
+    ? { x: (lm[7].x + lm[8].x) / 2, y: (lm[7].y + lm[8].y) / 2 }
+    : isLandmarkInCameraFrame(lm[0], 0.3)
+      ? lm[0]
+      : null;
+  if (!headPt) return 0;
+
+  const dx = (headPt.x - midS.x) * aspectRatio;
+  const dy = midS.y - headPt.y; // positive upward
+  if (Math.hypot(dx, dy) < 0.02) return 0;
+  const headFromVerticalDeg = (Math.atan2(dx, Math.max(0.01, dy)) * 180) / Math.PI;
+
+  const hasHips =
+    isLandmarkInCameraFrame(lm[23], 0.3) && isLandmarkInCameraFrame(lm[24], 0.3);
+  if (!hasHips) {
+    return Math.round(headFromVerticalDeg);
+  }
+  const midH = { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 };
+  const tDx = (midS.x - midH.x) * aspectRatio;
+  const tDy = midH.y - midS.y;
+  const torsoFromVerticalDeg = (Math.atan2(tDx, Math.max(0.01, tDy)) * 180) / Math.PI;
+  return Math.round(headFromVerticalDeg - torsoFromVerticalDeg);
+}
+
+/**
+ * Evaluate live compensatory movement patterns:
+ * - Torso alignment vs vertical (> maxTorsoLeanDeg triggers posture cue)
+ * - Head/neck posture vs torso (> maxHeadForwardDeg triggers neck alignment cue)
+ * - Shoulder Hike / Shrug Check
+ */
+export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 1, upperConfig = null) {
   const hasLeftS = isLandmarkInCameraFrame(lm[11], EFFECTIVE_VISIBILITY_MIN);
   const hasRightS = isLandmarkInCameraFrame(lm[12], EFFECTIVE_VISIBILITY_MIN);
   if (!hasLeftS || !hasRightS) {
-    return { warningKey: null, cue: null, brokenJoints: [], torsoLeanDeg: 0, shoulderDiffDeg: 0 };
+    return {
+      warningKey: null,
+      cue: null,
+      brokenJoints: [],
+      torsoLeanDeg: 0,
+      headForwardDeg: 0,
+      shoulderDiffDeg: 0,
+    };
   }
 
   const lS = lm[11];
@@ -277,18 +327,21 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
   );
   const normalizedRollDeg = shoulderRollDeg > 90 ? 180 - shoulderRollDeg : shoulderRollDeg;
 
-  const hasLeftH = isLandmarkInCameraFrame(lm[23], EFFECTIVE_VISIBILITY_MIN);
-  const hasRightH = isLandmarkInCameraFrame(lm[24], EFFECTIVE_VISIBILITY_MIN);
+  const hasLeftH = isLandmarkInCameraFrame(lm[23], 0.32);
+  const hasRightH = isLandmarkInCameraFrame(lm[24], 0.32);
 
   let torsoLeanDeg = 0;
   if (hasLeftH && hasRightH) {
     const midS = { x: (lS.x + rS.x) / 2, y: (lS.y + rS.y) / 2 };
     const midH = { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 };
     const refUp = { x: midH.x, y: midH.y - 0.3 };
-    torsoLeanDeg = calculateAngle(refUp, midH, midS, aspectRatio);
+    torsoLeanDeg = Math.round(calculateAngle(refUp, midH, midS, aspectRatio));
   }
 
-  // Skip arm compensation alerts on neck/lower-body/posture modes that evaluate these directly
+  const headForwardDeg = calculateHeadAlignmentDeg(lm, aspectRatio);
+  const maxTorsoLeanDeg = upperConfig?.maxTorsoLeanDeg ?? 14;
+  const maxHeadForwardDeg = upperConfig?.maxHeadForwardDeg ?? 18;
+
   const isArmMode =
     modeId === 'shoulder_abduction' ||
     modeId === 'elbow_flexion' ||
@@ -297,21 +350,35 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
     modeId === 'shoulder_press' ||
     modeId === 'shoulder_rotation' ||
     modeId === 'bilateral_arm_raise' ||
-    modeId === 'lateral_arm_hold';
+    modeId === 'lateral_arm_hold' ||
+    modeId === 'scapular_retraction';
 
   if (isArmMode) {
-    // 1. Torso Lean Check (> 20° clear sideways/forward lean)
-    if (hasLeftH && hasRightH && torsoLeanDeg > 20) {
+    // 1. Torso Lean Check vs vertical
+    if (hasLeftH && hasRightH && torsoLeanDeg > maxTorsoLeanDeg) {
       return {
         warningKey: 'torso_lean',
-        cue: 'Keep torso upright — avoid leaning',
+        cue: `Keep torso upright (${torsoLeanDeg}° lean > ${maxTorsoLeanDeg}° limit)`,
         brokenJoints: [11, 12, 23, 24],
         torsoLeanDeg,
+        headForwardDeg,
         shoulderDiffDeg: normalizedRollDeg,
       };
     }
 
-    // 2. Shoulder Hike / Shrug Check (skip overhead movements where natural scapular elevation occurs)
+    // 2. Head / Neck Alignment Check
+    if (Math.abs(headForwardDeg) > maxHeadForwardDeg) {
+      return {
+        warningKey: 'head_forward',
+        cue: `Align head gently over shoulders (${headForwardDeg > 0 ? '+' : ''}${headForwardDeg}°)`,
+        brokenJoints: [0, 11, 12],
+        torsoLeanDeg,
+        headForwardDeg,
+        shoulderDiffDeg: normalizedRollDeg,
+      };
+    }
+
+    // 3. Shoulder Hike / Shrug Check (skip overhead movements where natural scapular elevation occurs)
     const allowOverheadElevation =
       modeId === 'overhead_reach' ||
       modeId === 'shoulder_press' ||
@@ -334,6 +401,7 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
         cue: 'Relax shoulder — avoid shrugging',
         brokenJoints: [11, 12],
         torsoLeanDeg,
+        headForwardDeg,
         shoulderDiffDeg: normalizedRollDeg,
       };
     }
@@ -344,16 +412,39 @@ export function evaluateFormCompensations(lm, modeId, activeSide, aspectRatio = 
     cue: null,
     brokenJoints: [],
     torsoLeanDeg,
+    headForwardDeg,
     shoulderDiffDeg: normalizedRollDeg,
   };
 }
 
-function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, brokenJoints = [], config }) {
+function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, brokenJoints = [], config, upperConfig = null }) {
+  // Reset any partial uncompleted rep AND re-enter READY_CHECK so re-entering frame never counts a phantom rep
+  state.stage = 'DOWN';
+  state.phase = 'IDLE';
+  state.upFrames = 0;
+  state.downFrames = 0;
+  state.repStartMs = null;
+  state.peakEnteredMs = null;
+  state.minRomInCycle = null;
+  state.maxRomInCycle = null;
+  state.repFailed = false;
+  state.smoothedAngle = null;
+  state.gatePassed = false;
+  state.gateStartMs = null;
+  state.gateProgress = 0;
+  state.armed = false;
+  state.baselineFrames = 0;
+  state.readyPrevPoints = null;
+  state.prevArmPoints = {};
+  state.trackingState = 'OUT_OF_FRAME';
+
+  const uc = upperConfig || resolveUpperBodyExerciseConfig(config);
   return {
-    gatePassed: true,
-    gateProgress: 100,
+    gatePassed: false,
+    gateProgress: 0,
     trackingOk: false,
     outOfFrame: true,
+    trackingState: 'OUT_OF_FRAME',
     detectorKey: modeId,
     trackingCategory: resolveClinicalTrackingCategory(config || modeId),
     activeSide: preferredSide === 'left' ? 'left' : preferredSide === 'right' ? 'right' : state.activeSide,
@@ -382,6 +473,21 @@ function buildMissingFrameResult({ modeId, state, preferredSide, outLabel, broke
     missingJoints: brokenJoints,
     angleJointIdx: null,
     feedback: outLabel,
+    torsoLeanDeg: 0,
+    headForwardDeg: 0,
+    maxTorsoLeanDeg: uc?.maxTorsoLeanDeg ?? 14,
+    maxHeadForwardDeg: uc?.maxHeadForwardDeg ?? 18,
+    targetMinDeg: uc?.targetMinDeg ?? 72,
+    targetMaxDeg: uc?.targetMaxDeg ?? 135,
+    repStartDeg: uc?.repStartDeg ?? 42,
+    repPeakDeg: uc?.repPeakDeg ?? 72,
+    inverted: Boolean(uc?.inverted ?? config?.inverted),
+    phaseLabel: 'Out of Frame',
+    jointLabel: uc?.jointLabel || 'Joint',
+    inTargetZone: false,
+    exceedsSafeRange: false,
+    scaleMinDeg: uc?.scaleMinDeg ?? 0,
+    scaleMaxDeg: uc?.scaleMaxDeg ?? 180,
   };
 }
 
@@ -392,25 +498,59 @@ function updateHysteresisRepState({
   state,
   isUp,
   isDown,
+  angle,
   nowMs,
   requiredFrames = HYSTERESIS_FRAMES,
   minRepDurationMs = MIN_CONTROLLED_REP_MS,
-  peakHoldMs = 0,
+  peakHoldMs = DYNAMIC_PEAK_HOLD_MS,
+  minSweepDeg = 32,
+  wrongMotion = false,
+  velocitySpike = false,
 }) {
   let justCountedRep = false;
   let repRejected = false;
   const inCooldown = nowMs - state.lastRepCountedMs < REP_COOLDOWN_MS;
 
+  if (velocitySpike) {
+    return { justCountedRep: false, repRejected: false };
+  }
+
+  if (Number.isFinite(angle) && state.armed) {
+    if (state.minRomInCycle === null || angle < state.minRomInCycle) {
+      state.minRomInCycle = angle;
+    }
+    if (state.maxRomInCycle === null || angle > state.maxRomInCycle) {
+      state.maxRomInCycle = angle;
+    }
+  }
+
+  if (wrongMotion && state.phase !== 'IDLE') {
+    state.repFailed = true;
+  }
+
   if (state.stage === 'DOWN') {
     state.downFrames = 0;
-    state.armed = true;
 
-    if (inCooldown) {
+    if (isDown && !inCooldown && !wrongMotion) {
+      state.baselineFrames += 1;
+      if (state.baselineFrames >= 2) {
+        state.armed = true;
+      }
+      state.repFailed = false;
+      if (Number.isFinite(angle)) {
+        state.minRomInCycle = angle;
+        state.maxRomInCycle = angle;
+      }
+    } else if (!isDown) {
+      state.baselineFrames = 0;
+    }
+
+    if (inCooldown || !state.armed) {
       state.upFrames = 0;
       state.repStartMs = null;
       state.peakEnteredMs = null;
       state.phase = 'IDLE';
-    } else if (isUp) {
+    } else if (isUp && !wrongMotion) {
       if (state.repStartMs === null) state.repStartMs = nowMs;
       state.upFrames += 1;
       if (state.upFrames >= requiredFrames) {
@@ -447,6 +587,11 @@ function updateHysteresisRepState({
       if (state.downFrames >= requiredFrames) {
         const repDurationMs = state.repStartMs !== null ? nowMs - state.repStartMs : minRepDurationMs;
         const durationOk = repDurationMs >= minRepDurationMs;
+        const romTravel =
+          state.minRomInCycle !== null && state.maxRomInCycle !== null
+            ? state.maxRomInCycle - state.minRomInCycle
+            : minSweepDeg;
+        const sweepOk = romTravel >= minSweepDeg;
 
         state.stage = 'DOWN';
         state.phase = 'IDLE';
@@ -455,14 +600,16 @@ function updateHysteresisRepState({
         state.baselineFrames = requiredFrames;
         state.repStartMs = null;
         state.peakEnteredMs = null;
+        state.minRomInCycle = Number.isFinite(angle) ? angle : null;
+        state.maxRomInCycle = Number.isFinite(angle) ? angle : null;
 
-        if (durationOk) {
+        if (!state.repFailed && durationOk && sweepOk) {
           state.repCount += 1;
           state.lastRepCountedMs = nowMs;
           justCountedRep = true;
-        } else {
+        } else if (!durationOk || state.repFailed || !sweepOk) {
           repRejected = true;
-          recordDebouncedWarning(state, 'too_fast', nowMs);
+          recordDebouncedWarning(state, state.repFailed ? 'wrong_motion' : 'too_fast', nowMs);
         }
         state.repFailed = false;
       }
@@ -472,6 +619,91 @@ function updateHysteresisRepState({
   }
 
   return { justCountedRep, repRejected };
+}
+
+const READY_STEADY_THRESHOLD = 0.055; // Max normalized per-frame landmark travel during Ready Check
+
+function getReadyCheckJointIndices(activeSide, modeId) {
+  if (modeId === 'neck_mobility') return [0, 11, 12];
+  if (modeId === 'knee_extension' || modeId === 'squat_sit_stand') {
+    const h = activeSide === 'left' ? 23 : 24;
+    const k = activeSide === 'left' ? 25 : 26;
+    const a = activeSide === 'left' ? 27 : 28;
+    return [h, k, a];
+  }
+  if (activeSide === 'both' || activeSide === 'center') return [11, 12, 13, 14, 15, 16];
+  const eIdx = activeSide === 'left' ? 13 : 14;
+  const wIdx = activeSide === 'left' ? 15 : 16;
+  return [11, 12, eIdx, wIdx];
+}
+
+/**
+ * Shared "Ready First" gate (READY_CHECK -> ACTIVE_TRACKING).
+ * Ensures the patient stays steadily in starting position inside camera margins before counting reps.
+ */
+function evaluateReadyFirstGate({ state, lm, nowMs, isReadyPose, activeSide, modeId }) {
+  if (state.gatePassed) {
+    state.trackingState = 'ACTIVE_TRACKING';
+    return { ready: true, gateProgress: 100 };
+  }
+
+  const indices = getReadyCheckJointIndices(activeSide, modeId);
+  let maxDelta = 0;
+  if (state.readyPrevPoints) {
+    for (const idx of indices) {
+      const curr = lm?.[idx];
+      const prev = state.readyPrevPoints[idx];
+      if (curr && prev) {
+        const d = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+        if (d > maxDelta) maxDelta = d;
+      }
+    }
+  }
+
+  const nextSnapshot = {};
+  for (const idx of indices) {
+    if (lm?.[idx]) nextSnapshot[idx] = { x: lm[idx].x, y: lm[idx].y };
+  }
+  state.readyPrevPoints = nextSnapshot;
+
+  const isSteady = maxDelta <= READY_STEADY_THRESHOLD;
+  if (isSteady && isReadyPose) {
+    if (state.gateStartMs === null) {
+      state.gateStartMs = nowMs;
+    }
+    const elapsed = Math.max(0, nowMs - state.gateStartMs);
+    const gateProgress =
+      POSITIONING_GATE_MS > 0
+        ? Math.min(100, Math.round((elapsed / POSITIONING_GATE_MS) * 100))
+        : 100;
+
+    if (elapsed >= POSITIONING_GATE_MS) {
+      state.gatePassed = true;
+      state.gateProgress = 100;
+      state.armed = true;
+      state.trackingState = 'ACTIVE_TRACKING';
+      state.stage = 'DOWN';
+      state.phase = 'IDLE';
+      state.upFrames = 0;
+      state.downFrames = 0;
+      state.repStartMs = null;
+      state.peakEnteredMs = null;
+      state.minRomInCycle = null;
+      state.maxRomInCycle = null;
+      state.repFailed = false;
+      state.baselineFrames = 1;
+      return { ready: true, gateProgress: 100 };
+    }
+
+    state.gateProgress = gateProgress;
+    state.trackingState = 'READY_CHECK';
+    return { ready: false, gateProgress, reason: 'holding' };
+  }
+
+  state.gateStartMs = null;
+  state.gateProgress = 0;
+  state.trackingState = 'READY_CHECK';
+  return { ready: false, gateProgress: 0, reason: !isReadyPose ? 'pose' : 'moving' };
 }
 
 function finalizeDynamicResult({
@@ -488,21 +720,106 @@ function finalizeDynamicResult({
   isUp,
   isDown,
   warningText = null,
+  blockRep = false,
   brokenJoints = [],
   trackingVerb = 'Tracking',
 }) {
-  if (config.inverted) {
-    if (state.peakRom === null || angle < state.peakRom) {
-      state.peakRom = Math.round(angle);
-    }
-  } else if (state.peakRom === null || angle > state.peakRom) {
-    state.peakRom = Math.round(angle);
+  // Exponential Moving Average (EMA) smoothing on computed joint angle to remove +/-1° jitter
+  const ANGLE_EMA_ALPHA = 0.55;
+  const smoothedAngle =
+    state.smoothedAngle === null
+      ? angle
+      : ANGLE_EMA_ALPHA * angle + (1 - ANGLE_EMA_ALPHA) * state.smoothedAngle;
+  state.smoothedAngle = smoothedAngle;
+  const roundedAngle = Math.round(smoothedAngle);
+
+  const upperConfig = resolveUpperBodyExerciseConfig(config);
+  const comp = evaluateFormCompensations(lm, modeId, activeSide, aspectRatio, upperConfig);
+  const tMin = upperConfig?.targetMinDeg ?? 72;
+  const tMax = upperConfig?.targetMaxDeg ?? 135;
+  const inTargetZone = roundedAngle >= tMin && roundedAngle <= tMax;
+  const exceedsSafeRange = Boolean(
+    upperConfig?.inverted ? roundedAngle < tMin - 12 : roundedAngle > tMax + 10
+  );
+
+  // Ready-First Setup Gate: hold starting position steadily before arming live rep counter
+  const isReadyPose = (isDown || romProgress <= 25) && !blockRep;
+  const readyGate = evaluateReadyFirstGate({
+    state,
+    lm,
+    nowMs,
+    isReadyPose,
+    activeSide,
+    modeId,
+  });
+
+  if (!readyGate.ready) {
+    const readyFeedback =
+      readyGate.reason === 'pose'
+        ? 'Getting Ready — Relax into starting position'
+        : 'Getting Ready — Hold starting position';
+    return {
+      gatePassed: false,
+      gateProgress: readyGate.gateProgress,
+      trackingOk: false,
+      outOfFrame: false,
+      trackingState: 'READY_CHECK',
+      detectorKey: modeId,
+      trackingCategory: resolveClinicalTrackingCategory(modeId),
+      activeSide,
+      stage: 'DOWN',
+      phase: 'IDLE',
+      repCount: state.repCount,
+      justCountedRep: false,
+      repRejected: false,
+      angle: roundedAngle,
+      peakRom: state.peakRom,
+      peakRomAngle: state.peakRom,
+      calibratedRestAngle: state.calibratedRestAngle,
+      holdSeconds: Math.round((state.totalHoldMs / 1000) * 10) / 10,
+      holdProgress: 0,
+      holdRemainingSec: 0,
+      holdTargetSec: 0,
+      holdPaused: true,
+      romProgress,
+      formWarningsCount: state.formWarningsCount,
+      statusColor: HUD_COLORS.WARNING,
+      postureColor: HUD_COLORS.GOOD,
+      actionColor: HUD_COLORS.WARNING,
+      formSeverity: 'warning',
+      formStatusLabel: 'Getting Ready — Hold starting position',
+      brokenJoints: [],
+      angleJointIdx,
+      feedback: readyFeedback,
+      torsoLeanDeg: comp.torsoLeanDeg ?? 0,
+      headForwardDeg: comp.headForwardDeg ?? 0,
+      maxTorsoLeanDeg: upperConfig?.maxTorsoLeanDeg ?? 14,
+      maxHeadForwardDeg: upperConfig?.maxHeadForwardDeg ?? 18,
+      targetMinDeg: tMin,
+      targetMaxDeg: tMax,
+      repStartDeg: upperConfig?.repStartDeg ?? 42,
+      repPeakDeg: upperConfig?.repPeakDeg ?? 72,
+      inverted: Boolean(upperConfig?.inverted ?? config?.inverted),
+      phaseLabel: 'Getting Ready',
+      jointLabel: upperConfig?.jointLabel || 'Joint',
+      inTargetZone: false,
+      exceedsSafeRange: false,
+      scaleMinDeg: upperConfig?.scaleMinDeg ?? 0,
+      scaleMaxDeg: upperConfig?.scaleMaxDeg ?? 180,
+    };
   }
 
-  const comp = evaluateFormCompensations(lm, modeId, activeSide, aspectRatio);
+  if (config.inverted) {
+    if (state.peakRom === null || roundedAngle < state.peakRom) {
+      state.peakRom = roundedAngle;
+    }
+  } else if (state.peakRom === null || roundedAngle > state.peakRom) {
+    state.peakRom = roundedAngle;
+  }
+
   let formSeverity = 'good';
   let combinedBroken = [...brokenJoints];
-  let feedback = config.instructions;
+  let feedback = config.instructions || upperConfig?.cueText;
   let formStatusLabel = 'Optimal Alignment';
 
   if (warningText) {
@@ -516,8 +833,34 @@ function finalizeDynamicResult({
     feedback = comp.cue;
     formStatusLabel = comp.cue;
     recordDebouncedWarning(state, comp.warningKey, nowMs);
+  } else if (exceedsSafeRange) {
+    formSeverity = 'warning';
+    feedback = `Caution — keep within safe ${tMin}°–${tMax}° range`;
+    formStatusLabel = `Exceeding ${tMax}° safe range`;
+    state.activeWarningKey = null;
   } else {
     state.activeWarningKey = null;
+  }
+
+  // Anti-glitch jump check: skip erratic 1-frame landmark teleports (> 0.22 normalized units)
+  let velocitySpike = false;
+  const activeWrist = lm?.[activeSide === 'left' ? 15 : 16];
+  const activeElbow = lm?.[activeSide === 'left' ? 13 : 14];
+  if (activeWrist && activeElbow && state.prevArmPoints?.[activeSide]) {
+    const prevPts = state.prevArmPoints[activeSide];
+    const wristJump = Math.hypot(activeWrist.x - prevPts.wx, activeWrist.y - prevPts.wy);
+    const elbowJump = Math.hypot(activeElbow.x - prevPts.ex, activeElbow.y - prevPts.ey);
+    if (wristJump > 0.24 || elbowJump > 0.22) {
+      velocitySpike = true;
+    }
+  }
+  if (activeWrist && activeElbow) {
+    state.prevArmPoints[activeSide] = {
+      wx: activeWrist.x,
+      wy: activeWrist.y,
+      ex: activeElbow.x,
+      ey: activeElbow.y,
+    };
   }
 
   // Adaptive personal resting baseline learning over first 8 visible resting frames
@@ -525,9 +868,9 @@ function finalizeDynamicResult({
   if (state.baselineSamples && state.baselineSamples.length < 8) {
     const t = config.thresholds || {};
     const nearRestZone = config.inverted
-      ? angle >= (t.startAbove ?? 135) - 18
-      : angle <= (t.startBelow ?? 35) + 18;
-    if (nearRestZone) {
+      ? angle >= (t.startAbove ?? 118) - 14
+      : angle <= (t.startBelow ?? 42) + 14;
+    if (nearRestZone && !warningText) {
       state.baselineSamples.push(angle);
       if (state.baselineSamples.length >= 6) {
         const sum = state.baselineSamples.reduce((acc, v) => acc + v, 0);
@@ -535,7 +878,7 @@ function finalizeDynamicResult({
       }
     }
   }
-  if (!adaptiveIsDown && state.calibratedRestAngle !== null && !isUp) {
+  if (!adaptiveIsDown && state.calibratedRestAngle !== null && !isUp && !blockRep) {
     if (config.inverted) {
       if (angle >= state.calibratedRestAngle - 6) adaptiveIsDown = true;
     } else if (angle <= state.calibratedRestAngle + 6) {
@@ -543,32 +886,50 @@ function finalizeDynamicResult({
     }
   }
 
+  const wrongMotion = Boolean(blockRep);
   const res = updateHysteresisRepState({
     state,
     isUp,
     isDown: adaptiveIsDown,
+    angle,
     nowMs,
     requiredFrames: config.thresholds?.consecutiveFrames || HYSTERESIS_FRAMES,
     minRepDurationMs: config.thresholds?.minRepDurationMs ?? MIN_CONTROLLED_REP_MS,
-    peakHoldMs: modeId === 'neck_mobility' ? (config.thresholds?.peakHoldMs ?? CERVICAL_PEAK_HOLD_MS) : 0,
+    peakHoldMs:
+      modeId === 'neck_mobility'
+        ? (config.thresholds?.peakHoldMs ?? CERVICAL_PEAK_HOLD_MS)
+        : (config.thresholds?.peakHoldMs ?? DYNAMIC_PEAK_HOLD_MS),
+    minSweepDeg: config.thresholds?.minSweepDeg ?? 18,
+    wrongMotion,
+    velocitySpike,
   });
 
   if (romProgress > 15 && state.stage === 'DOWN') {
     state.phase = 'MOVING';
   }
 
+  const phaseLabel =
+    state.stage === 'UP' && (isUp || state.phase === 'PEAK_HOLD')
+      ? 'Target Reached'
+      : state.stage === 'UP'
+        ? 'Returning'
+        : romProgress >= 15 || state.phase === 'MOVING'
+          ? 'Lifting / Flexing'
+          : 'Ready / Extended';
+
   if (res.repRejected) {
     state.tempoHintUntilMs = nowMs + 1600;
     formSeverity = 'error';
-    feedback = 'Slow down — control the rep';
-    formStatusLabel = 'Slow down — control the rep';
+    const rejectCue = warningText || 'Slow down — control the full movement';
+    feedback = rejectCue;
+    formStatusLabel = rejectCue;
   } else if (res.justCountedRep) {
     state.tempoHintUntilMs = 0;
     feedback = `Rep ${state.repCount} counted!`;
   } else if (state.tempoHintUntilMs && nowMs < state.tempoHintUntilMs && formSeverity === 'good') {
     formSeverity = 'warning';
-    feedback = 'Slow down — control the rep';
-    formStatusLabel = 'Slow down — control the rep';
+    feedback = 'Move steadily through full range of motion';
+    formStatusLabel = 'Control the movement';
   } else if (formSeverity === 'good') {
     if (romProgress >= 15 && romProgress < 80 && state.stage !== 'UP') {
       formSeverity = 'warning';
@@ -598,6 +959,7 @@ function finalizeDynamicResult({
     gateProgress: 100,
     trackingOk: true,
     outOfFrame: false,
+    trackingState: 'ACTIVE_TRACKING',
     detectorKey: modeId,
     trackingCategory: resolveClinicalTrackingCategory(modeId),
     activeSide,
@@ -606,7 +968,7 @@ function finalizeDynamicResult({
     repCount: state.repCount,
     justCountedRep: res.justCountedRep,
     repRejected: res.repRejected,
-    angle: Math.round(angle),
+    angle: roundedAngle,
     peakRom: state.peakRom,
     peakRomAngle: state.peakRom,
     calibratedRestAngle: state.calibratedRestAngle,
@@ -625,6 +987,21 @@ function finalizeDynamicResult({
     brokenJoints: combinedBroken,
     angleJointIdx,
     feedback,
+    torsoLeanDeg: comp.torsoLeanDeg ?? 0,
+    headForwardDeg: comp.headForwardDeg ?? 0,
+    maxTorsoLeanDeg: upperConfig?.maxTorsoLeanDeg ?? 14,
+    maxHeadForwardDeg: upperConfig?.maxHeadForwardDeg ?? 18,
+    targetMinDeg: tMin,
+    targetMaxDeg: tMax,
+    repStartDeg: upperConfig?.repStartDeg ?? 42,
+    repPeakDeg: upperConfig?.repPeakDeg ?? 72,
+    inverted: Boolean(upperConfig?.inverted ?? config?.inverted),
+    phaseLabel,
+    jointLabel: upperConfig?.jointLabel || 'Joint',
+    inTargetZone,
+    exceedsSafeRange,
+    scaleMinDeg: upperConfig?.scaleMinDeg ?? 0,
+    scaleMaxDeg: upperConfig?.scaleMaxDeg ?? 180,
   };
 }
 
@@ -636,15 +1013,22 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
   const sIdx = side === 'left' ? 11 : 12;
   const eIdx = side === 'left' ? 13 : 14;
   const wIdx = side === 'left' ? 15 : 16;
+  const hIdx = side === 'left' ? 23 : 24;
 
-  const requiredIndices =
-    modeId === 'shoulder_abduction' || modeId === 'lateral_arm_hold'
-      ? [sIdx, eIdx]
-      : [sIdx, eIdx, wIdx];
-
-  const valid = requiredIndices.every((idx) =>
-    isLandmarkInCameraFrame(lm[idx], idx === wIdx ? 0.25 : EFFECTIVE_VISIBILITY_MIN)
+  // Strict upper-body framing gate: both shoulders, active elbow, active wrist, and torso/hip reference inside frame
+  const requiredUpperIndices = [11, 12, eIdx, wIdx];
+  const validUpper = requiredUpperIndices.every((idx) =>
+    isLandmarkInCameraFrame(
+      lm[idx],
+      idx === wIdx ? Math.max(0.25, EFFECTIVE_VISIBILITY_MIN - 0.08) : EFFECTIVE_VISIBILITY_MIN
+    )
   );
+  const hasTorsoHipRef =
+    isLandmarkInCameraFrame(lm[hIdx], 0.22, FRAME_MIN_BOUND, FRAME_MAX_BOUND, 0.995) ||
+    isLandmarkInCameraFrame(lm[23], 0.22, FRAME_MIN_BOUND, FRAME_MAX_BOUND, 0.995) ||
+    isLandmarkInCameraFrame(lm[24], 0.22, FRAME_MIN_BOUND, FRAME_MAX_BOUND, 0.995);
+
+  const valid = validUpper && hasTorsoHipRef;
   const shoulder = lm[sIdx];
   const elbow = lm[eIdx];
   const wrist = lm[wIdx];
@@ -656,37 +1040,45 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
   const armSegmentValid =
     shoulder &&
     elbow &&
+    wrist &&
     segLen(shoulder, elbow, aspectRatio) >= 0.02 &&
-    (!requiredIndices.includes(wIdx) || (wrist && segLen(elbow, wrist, aspectRatio) >= 0.02));
+    segLen(elbow, wrist, aspectRatio) >= 0.02;
 
   if (!valid || !armSegmentValid) {
+    const broken = requiredUpperIndices.filter(
+      (i) => !isLandmarkInCameraFrame(lm[i], i === wIdx ? 0.25 : EFFECTIVE_VISIBILITY_MIN)
+    );
+    if (!hasTorsoHipRef) broken.push(hIdx);
     return {
       valid: false,
       side,
-      indices: requiredIndices,
-      broken: requiredIndices.filter((i) => !isLandmarkInCameraFrame(lm[i], EFFECTIVE_VISIBILITY_MIN)),
+      indices: requiredUpperIndices,
+      broken,
       avgVis: 0,
       progress: 0,
     };
   }
 
+  const requiredIndices = requiredUpperIndices;
+
   const visSum = requiredIndices.reduce((sum, idx) => sum + (lm[idx]?.visibility ?? 0), 0);
   const avgVis = visSum / requiredIndices.length;
   const t = config.thresholds || {};
 
-  // 1. Seated Elbow Flexion (extended > 118°, flexed < 82°)
+  // 1. Seated Elbow Flexion (extended > 112°, flexed < 88° -> returned > 112°)
   if (modeId === 'elbow_flexion') {
     const elbowAngle = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
-    const hipPt = getHipOrVerticalFallback(lm, side);
+    const hipPt = lm[hIdx] || getHipOrVerticalFallback(lm, side);
     const shoulderAbd = calculateAngle(hipPt, shoulder, elbow, aspectRatio);
-    const upperArmRaisedOverhead = shoulderAbd > (t.maxShoulderAbductionDeg ?? 95);
+    const upperArmElevated = shoulderAbd > (t.maxShoulderAbductionDeg ?? 75);
+    const severeOverhead = shoulderAbd > 110;
 
-    const startDeg = t.startAbove ?? 118;
-    const peakDeg = t.peakBelow ?? 82;
+    const startDeg = t.startAbove ?? 112;
+    const peakDeg = t.peakBelow ?? 88;
 
-    const isUp = !upperArmRaisedOverhead && elbowAngle <= peakDeg;
-    const isDown = elbowAngle >= startDeg;
-    const progress = upperArmRaisedOverhead
+    const isUp = !severeOverhead && elbowAngle <= peakDeg;
+    const isDown = !severeOverhead && elbowAngle >= startDeg;
+    const progress = severeOverhead
       ? 0
       : isUp
         ? 100
@@ -698,59 +1090,71 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
       valid: true,
       side,
       indices: requiredIndices,
-      broken: upperArmRaisedOverhead ? [sIdx, eIdx] : [],
+      broken: upperArmElevated ? [sIdx, eIdx] : [],
       avgVis,
       angle: elbowAngle,
       angleJointIdx: eIdx,
       isUp,
       isDown,
       progress,
-      warningText: upperArmRaisedOverhead
-        ? 'Keep your upper arm lowered at your side — bend only at the elbow'
+      blockRep: severeOverhead,
+      warningText: upperArmElevated
+        ? 'Keep upper arm tucked steady — avoid lifting shoulder too high'
         : null,
     };
   }
 
-  // 2. Seated Active Shoulder Abduction (rest < 42°, peak > 72°) OR Lateral Hold (78°-105°)
+  // 2. Seated Active Shoulder Abduction (resting < 48°, abducted > 68° -> returned < 48°) OR Lateral Hold (78°-105°)
   if (modeId === 'shoulder_abduction' || modeId === 'lateral_arm_hold') {
-    const hipPt = getHipOrVerticalFallback(lm, side);
+    const hipPt = lm[hIdx] || getHipOrVerticalFallback(lm, side);
     const abdAngle = calculateAngle(hipPt, shoulder, elbow, aspectRatio);
 
-    const startDeg = t.startBelow ?? 42;
-    const peakDeg = t.peakAbove ?? 72;
+    const startDeg = t.startBelow ?? 48;
+    const peakDeg = t.peakAbove ?? 68;
 
-    const isUp = abdAngle >= peakDeg;
+    const lateralDelta = Math.abs(elbow.x - shoulder.x) * aspectRatio;
+    const verticalSpan = Math.abs(shoulder.y - elbow.y);
+    const depthDelta = Math.abs((elbow.z ?? 0) - (shoulder.z ?? 0));
+    const isLateralPlane =
+      modeId === 'lateral_arm_hold' ||
+      abdAngle < 55 ||
+      (lateralDelta >= verticalSpan * 0.22 && lateralDelta >= depthDelta * 0.45);
+
+    const isUp = abdAngle >= peakDeg && isLateralPlane;
     const isDown = abdAngle <= startDeg;
-    const progress = isUp
-      ? 100
-      : isDown
-        ? 0
-        : Math.round(Math.min(100, Math.max(0, ((abdAngle - startDeg) / (peakDeg - startDeg)) * 100)));
+    const rawProgress = Math.round(
+      Math.min(100, Math.max(0, ((abdAngle - startDeg) / (peakDeg - startDeg)) * 100))
+    );
+    const progress = !isLateralPlane ? Math.min(60, rawProgress) : isUp ? 100 : isDown ? 0 : rawProgress;
 
     return {
       valid: true,
       side,
       indices: requiredIndices,
-      broken: [],
+      broken: !isLateralPlane ? [eIdx] : [],
       avgVis,
       angle: abdAngle,
       angleJointIdx: sIdx,
       isUp,
       isDown,
       progress,
-      warningText: null,
+      blockRep: false,
+      warningText: !isLateralPlane
+        ? 'Raise arm out to the side'
+        : null,
     };
   }
 
-  // 3. Seated Shoulder Press (start < 110°, press > 128°)
+  // 3. Seated Shoulder Press (start < 105° near shoulder height, press > 134° overhead)
   if (modeId === 'shoulder_press') {
     const elbowAngle = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
-    const wristAboveShoulder = wrist.y < shoulder.y + 0.08;
-    const startDeg = t.startBelow ?? 110;
-    const peakDeg = t.peakAbove ?? 128;
+    const wristAboveShoulder = wrist.y < shoulder.y - 0.05;
+    const elbowRaisedReady = elbow.y <= shoulder.y + 0.24;
+    const startDeg = t.startBelow ?? 105;
+    const peakDeg = t.peakAbove ?? 134;
 
-    const isUp = elbowAngle >= peakDeg && wristAboveShoulder;
-    const isDown = elbowAngle <= startDeg;
+    const isUp = elbowAngle >= peakDeg && wristAboveShoulder && elbowRaisedReady;
+    const isDown = elbowAngle <= startDeg && elbowRaisedReady;
     const rawProgress = Math.round(
       Math.min(100, Math.max(0, ((elbowAngle - startDeg) / (peakDeg - startDeg)) * 100))
     );
@@ -822,24 +1226,34 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     const hipPt = getHipOrVerticalFallback(lm, side);
     const flexAngle = calculateForwardFlexionAngle(hipPt, shoulder, wrist, aspectRatio);
     const elbowExtDeg = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
-    const minStraightElbowDeg = t.minStraightElbowDeg ?? 65;
-    const armStraightOk = elbowExtDeg >= minStraightElbowDeg || wrist.y <= shoulder.y + 0.12;
+    const minStraightElbowDeg = t.minStraightElbowDeg ?? 85;
+    const armStraightOk = elbowExtDeg >= minStraightElbowDeg || wrist.y <= shoulder.y + 0.08;
+    const lateralFlare = Math.abs(wrist.x - shoulder.x) * aspectRatio;
+    const armReachLen = Math.max(0.08, distance3D(shoulder, wrist, aspectRatio));
+    const inForwardPlane = flexAngle < 48 || lateralFlare <= armReachLen * 0.72;
 
-    const startDeg = t.startBelow ?? 42;
-    const peakDeg = t.peakAbove ?? 68;
+    const startDeg = t.startBelow ?? 40;
+    const peakDeg = t.peakAbove ?? 72;
 
-    const isUp = flexAngle >= peakDeg && armStraightOk;
+    const isUp = flexAngle >= peakDeg && armStraightOk && inForwardPlane;
     const isDown = flexAngle <= startDeg;
     const rawProgress = Math.round(
       Math.min(100, Math.max(0, ((flexAngle - startDeg) / (peakDeg - startDeg)) * 100))
     );
-    const progress = !armStraightOk && flexAngle > 45 ? Math.min(85, rawProgress) : isUp ? 100 : isDown ? 0 : rawProgress;
+    const progress =
+      (!armStraightOk || !inForwardPlane) && flexAngle > 45
+        ? Math.min(75, rawProgress)
+        : isUp
+          ? 100
+          : isDown
+            ? 0
+            : rawProgress;
 
     return {
       valid: true,
       side,
       indices: requiredIndices,
-      broken: !armStraightOk && flexAngle > 45 ? [eIdx] : [],
+      broken: (!armStraightOk || !inForwardPlane) && flexAngle > 45 ? [eIdx] : [],
       avgVis,
       angle: flexAngle,
       angleJointIdx: sIdx,
@@ -847,28 +1261,33 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
       isDown,
       progress,
       warningText:
-        !armStraightOk && flexAngle > 45
-          ? 'Keep your arm straight as you lift forward'
-          : null,
+        !inForwardPlane && flexAngle > 45
+          ? 'Lift straight forward in front of you (not sideways)'
+          : !armStraightOk && flexAngle > 45
+            ? 'Keep your arm straight as you lift forward'
+            : null,
     };
   }
 
-  // 6. Seated Overhead Reach (rest < 45°, peak > 115° + wrist elevated)
+  // 6. Seated Overhead Reach (rest < 42°, peak > 125° + straight arm wrist clearly above shoulder & elbow)
   const hipPt = getHipOrVerticalFallback(lm, side);
   const elevAngle = calculateAngle(hipPt, shoulder, wrist, aspectRatio);
-  const wristAboveShoulder = wrist.y < shoulder.y + 0.08;
+  const elbowExtDeg = calculateElbowExtensionAngle(shoulder, elbow, wrist, aspectRatio);
+  const minElbowExt = t.minElbowExtDeg ?? 105;
+  const wristAboveShoulder = wrist.y < shoulder.y - 0.04 && wrist.y < elbow.y;
+  const elbowStraightOk = elevAngle < 65 || elbowExtDeg >= minElbowExt;
 
-  const startDeg = t.startBelow ?? 45;
-  const peakDeg = t.peakAbove ?? 115;
+  const startDeg = t.startBelow ?? 42;
+  const peakDeg = t.peakAbove ?? 125;
 
-  const isUp = elevAngle >= peakDeg && wristAboveShoulder;
+  const isUp = elevAngle >= peakDeg && wristAboveShoulder && elbowStraightOk;
   const isDown = elevAngle <= startDeg;
   const rawProgress = Math.round(
     Math.min(100, Math.max(0, ((elevAngle - startDeg) / (peakDeg - startDeg)) * 100))
   );
   const progress =
-    elevAngle >= peakDeg && !wristAboveShoulder
-      ? Math.min(90, rawProgress)
+    (elevAngle >= peakDeg && !wristAboveShoulder) || !elbowStraightOk
+      ? Math.min(82, rawProgress)
       : isUp
         ? 100
         : isDown
@@ -879,15 +1298,16 @@ function evaluateArmSideMetrics(lm, side, config, aspectRatio) {
     valid: true,
     side,
     indices: requiredIndices,
-    broken: elevAngle >= peakDeg && !wristAboveShoulder ? [wIdx] : [],
+    broken: !elbowStraightOk ? [eIdx] : elevAngle >= peakDeg && !wristAboveShoulder ? [wIdx] : [],
     avgVis,
     angle: elevAngle,
     angleJointIdx: sIdx,
     isUp,
     isDown,
     progress,
-    warningText:
-      elevAngle >= peakDeg && !wristAboveShoulder
+    warningText: !elbowStraightOk
+      ? 'Straighten your arm as you reach upward'
+      : elevAngle >= peakDeg && !wristAboveShoulder
         ? 'Reach your wrist higher above shoulder height'
         : null,
   };
@@ -939,17 +1359,43 @@ export function evaluateRehabFrame(
   const dtMs = prevFrameMs !== null ? Math.min(250, Math.max(0, nowMs - prevFrameMs)) : 0;
   state.lastFrameMs = nowMs;
 
-  const outLabel =
-    preferredSide === 'left'
-      ? 'Keep left side in frame'
-      : preferredSide === 'right'
-        ? 'Keep right side in frame'
-        : 'Keep upper body clearly in frame';
+  const upperConfig = resolveUpperBodyExerciseConfig(config);
+  const preserveNonBenchmarkMode = [
+    'lateral_arm_hold',
+    'scapular_posture_hold',
+    'neck_mobility',
+    'shoulder_press',
+    'knee_extension',
+    'squat_sit_stand',
+  ].includes(modeId);
+
+  const mergedConfig =
+    upperConfig && !preserveNonBenchmarkMode
+      ? {
+          ...config,
+          thresholds: {
+            ...(config?.thresholds || {}),
+            ...(upperConfig.inverted
+              ? {
+                  startAbove: upperConfig.repStartDeg,
+                  peakBelow: upperConfig.repPeakDeg,
+                }
+              : {
+                  startBelow: upperConfig.repStartDeg,
+                  peakAbove: upperConfig.repPeakDeg,
+                }),
+            peakHoldMs: upperConfig.holdMs ?? DYNAMIC_PEAK_HOLD_MS,
+          },
+        }
+      : config;
+  config = mergedConfig;
+
+  const outLabel = 'Adjusting / Out of frame — keep shoulders, elbows & wrists in view';
 
   if (!lm || lm.length === 0) {
     state.upFrames = 0;
     state.downFrames = 0;
-    return buildMissingFrameResult({ modeId, state, preferredSide, outLabel, config });
+    return buildMissingFrameResult({ modeId, state, preferredSide, outLabel, config, upperConfig });
   }
 
   // =========================================================================
@@ -1033,11 +1479,60 @@ export function evaluateRehabFrame(
     }
 
     state.activeSide = chosen.side;
+    const readyGate = evaluateReadyFirstGate({
+      state,
+      lm,
+      nowMs,
+      isReadyPose: true,
+      activeSide: chosen.side,
+      modeId,
+    });
     const t = config.thresholds || {};
     const minHoldDeg = t.minHoldDeg ?? 78;
     const maxHoldDeg = t.maxHoldDeg ?? 105;
     const targetHoldMs = t.holdMs ?? 10000;
     const angle = chosen.angle;
+
+    if (!readyGate.ready) {
+      return {
+        gatePassed: false,
+        gateProgress: readyGate.gateProgress,
+        trackingOk: false,
+        outOfFrame: false,
+        trackingState: 'READY_CHECK',
+        detectorKey: modeId,
+        trackingCategory: CLINICAL_MODES.ISOMETRIC_HOLD,
+        activeSide: chosen.side,
+        stage: 'DOWN',
+        phase: 'IDLE',
+        repCount: state.repCount,
+        justCountedRep: false,
+        repRejected: false,
+        angle: Math.round(angle),
+        peakRom: state.peakRom,
+        peakRomAngle: state.peakRom,
+        holdSeconds: Math.round((state.totalHoldMs / 1000) * 10) / 10,
+        holdProgress: 0,
+        holdRemainingSec: Math.round(targetHoldMs / 1000),
+        holdTargetSec: Math.round(targetHoldMs / 1000),
+        holdPaused: true,
+        romProgress: 0,
+        formWarningsCount: state.formWarningsCount,
+        statusColor: HUD_COLORS.WARNING,
+        postureColor: HUD_COLORS.GOOD,
+        actionColor: HUD_COLORS.WARNING,
+        formSeverity: 'warning',
+        formStatusLabel: 'Getting Ready — Hold starting position',
+        brokenJoints: [],
+        angleJointIdx: chosen.angleJointIdx,
+        feedback: 'Getting Ready — Hold starting position',
+        phaseLabel: 'Getting Ready',
+        targetMinDeg: minHoldDeg,
+        targetMaxDeg: maxHoldDeg,
+        scaleMinDeg: 0,
+        scaleMaxDeg: 180,
+      };
+    }
 
     if (state.peakRom === null || angle > state.peakRom) {
       state.peakRom = Math.round(angle);
@@ -1088,6 +1583,7 @@ export function evaluateRehabFrame(
       gateProgress: 100,
       trackingOk: true,
       outOfFrame: false,
+      trackingState: 'ACTIVE_TRACKING',
       detectorKey: modeId,
       trackingCategory: CLINICAL_MODES.ISOMETRIC_HOLD,
       activeSide: chosen.side,
@@ -1180,6 +1676,7 @@ export function evaluateRehabFrame(
       gateProgress: 100,
       trackingOk: true,
       outOfFrame: false,
+      trackingState: 'ACTIVE_TRACKING',
       detectorKey: modeId,
       trackingCategory: CLINICAL_MODES.ISOMETRIC_HOLD,
       activeSide: 'center',
@@ -1392,7 +1889,8 @@ export function evaluateRehabFrame(
       });
     }
 
-    if (state.stage === 'UP') {
+    // Lock active arm mid-rep so waving the opposite hand cannot mix left/right phases
+    if (state.stage === 'UP' || state.phase !== 'IDLE') {
       if (state.activeSide === 'left' && leftData.valid) {
         chosen = leftData;
       } else if (state.activeSide === 'right' && rightData.valid) {
@@ -1443,6 +1941,7 @@ export function evaluateRehabFrame(
     isUp: chosen.isUp,
     isDown: chosen.isDown,
     warningText: chosen.warningText,
+    blockRep: chosen.blockRep !== undefined ? chosen.blockRep : Boolean(chosen.warningText),
     brokenJoints: chosen.broken,
     trackingVerb: `Tracking ${chosen.side.toUpperCase()} arm`,
   });

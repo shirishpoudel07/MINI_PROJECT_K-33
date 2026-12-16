@@ -37,6 +37,7 @@ import {
   sendMessage,
   fetchNotifications,
   markNotificationRead,
+  markAllNotificationsRead,
   fetchPainLogs,
 } from '../api/client';
 import { sounds } from '../utils/soundEffects';
@@ -66,6 +67,7 @@ import {
   resolveClinicalThumbnail,
   resolveVerifiedExercise,
 } from '../data/verifiedExercises';
+import { resolveUpperBodyExerciseConfig } from '../config/upperBodyRehabConfig';
 import { getStoredVideoLibrary } from '../utils/adminStore';
 import {
   computePatientAnalytics,
@@ -141,20 +143,25 @@ export default function PatientPortal({
   const [activeOverlay, setActiveOverlay] = useState(null); // null | 'notifications' | 'chatDrawer' | 'video' | 'aiCoach' | 'painCheckIn' | 'medicalReport'
   const [overlayData, setOverlayData] = useState(null);
   const [preSessionCompletedMap, setPreSessionCompletedMap] = useState({});
+  const [isDesktopChatOpen, setIsDesktopChatOpen] = useState(true);
 
   const notificationsList = currentPatient?.notifications;
   const activeVideosList = currentPatient?.activeVideos;
   const currentPatientId = currentPatient?.id;
+  const currentPatientPainLogs = currentPatient.painLogs;
 
   const isPreSessionPainDone = React.useMemo(() => {
     if (!currentPatientId) return true;
-    if (preSessionCompletedMap[currentPatientId]) return true;
+    const todayDate = toLocalDateKey();
+    if (preSessionCompletedMap[currentPatientId] === todayDate) return true;
     try {
-      return sessionStorage.getItem(`virtuheal_presession_done_${currentPatientId}`) === '1';
-    } catch {
-      return false;
-    }
-  }, [currentPatientId, preSessionCompletedMap]);
+      if (localStorage.getItem(`virtuheal_daily_pain_checkin_${currentPatientId}`) === todayDate) {
+        return true;
+      }
+    } catch { }
+    const existingLogs = getStoredPainLogs(currentPatientId, currentPatientPainLogs);
+    return existingLogs.some((log) => log?.createdAt && toLocalDateKey(log.createdAt) === todayDate);
+  }, [currentPatientId, currentPatientPainLogs, preSessionCompletedMap]);
 
   const effectiveOverlay = isRegisterModalOpen
     ? 'register'
@@ -206,12 +213,14 @@ export default function PatientPortal({
           (n) => n && !isGymOrLegacyVideo(n) && n.patientId === currentPatientId
         );
         setAllPatientNotifications(patientScoped);
-        const unread = patientScoped.filter(
-          (n) =>
-            (n.type === 'plan_updated' || n.type === 'plan') &&
-            n.isUnread !== false &&
-            n.isRead !== true
-        );
+        const unread = patientScoped
+          .filter(
+            (n) =>
+              (n.type === 'plan_updated' || n.type === 'plan') &&
+              n.isUnread !== false &&
+              n.isRead !== true
+          )
+          .slice(0, 1);
         setFetchedNotifications(unread);
       })
       .catch(() => {
@@ -245,24 +254,38 @@ export default function PatientPortal({
 
   const handleDismissPlanNotification = async (notif) => {
     if (!notif?.id) return;
-    setDismissedNotificationIds((prev) => new Set([...prev, notif.id]));
-    setFetchedNotifications((prev) => prev.filter((n) => n.id !== notif.id));
-    if (livePlanNotification?.id === notif.id) {
-      setLivePlanNotification(null);
-    }
+    const unreadPlanIds = new Set(
+      [
+        ...allPatientNotifications,
+        ...fetchedNotifications,
+        ...(Array.isArray(notificationsList) ? notificationsList : []),
+        notif,
+      ]
+        .filter((n) => n?.id && (n.type === 'plan_updated' || n.type === 'plan'))
+        .map((n) => n.id)
+    );
+    setDismissedNotificationIds((prev) => new Set([...prev, ...unreadPlanIds]));
+    setFetchedNotifications([]);
+    setLivePlanNotification(null);
+    setAllPatientNotifications((prev) =>
+      prev.map((n) => (unreadPlanIds.has(n.id) ? { ...n, isUnread: false, isRead: true } : n))
+    );
     if (onUpdatePatient) {
       onUpdatePatient((prev) => {
         if (!prev || prev.id !== currentPatientId) return prev;
         return {
           ...prev,
           notifications: (prev.notifications || []).map((n) =>
-            n.id === notif.id ? { ...n, isUnread: false, isRead: true } : n
+            unreadPlanIds.has(n.id) ? { ...n, isUnread: false, isRead: true } : n
           ),
         };
       });
     }
     try {
       await markNotificationRead(notif.id);
+      if (currentPatientId) {
+        await markAllNotificationsRead({ patientId: currentPatientId });
+      }
     } catch (err) {
       console.warn('Failed to persist notification read state:', err.message);
     }
@@ -306,8 +329,21 @@ export default function PatientPortal({
     [allMessages]
   );
   const [seenDoctorCountByPatient, setSeenDoctorCountByPatient] = useState({});
-  const seenDoctorCount = seenDoctorCountByPatient[currentPatient.id] ?? 0;
-  const unreadDoctorMessagesCount = Math.max(0, doctorMessagesCount - seenDoctorCount);
+  const isChatVisibleOnScreen =
+    isChatDrawerOpen ||
+    (isDesktopChatOpen && typeof window !== 'undefined' && window.innerWidth >= 1024);
+
+  useEffect(() => {
+    if (!currentPatientId || !isChatVisibleOnScreen) return;
+    try {
+      window.localStorage.setItem(`virtuheal_seen_doc_msgs_${currentPatientId}`, String(doctorMessagesCount));
+    } catch { }
+  }, [currentPatientId, doctorMessagesCount, isChatVisibleOnScreen]);
+
+  const seenDoctorCount = seenDoctorCountByPatient[currentPatient.id] ?? doctorMessagesCount;
+  const unreadDoctorMessagesCount = isChatVisibleOnScreen
+    ? 0
+    : Math.max(0, doctorMessagesCount - seenDoctorCount);
   const hasUnreadChatMessages = unreadDoctorMessagesCount > 0;
 
   const modalVideoRef = useRef(null);
@@ -428,12 +464,13 @@ export default function PatientPortal({
       setIsRegisterModalOpen(false);
     }
     if (activeOverlayRef.current === 'painCheckIn' && currentPatientId) {
+      const todayDate = toLocalDateKey();
       try {
-        sessionStorage.setItem(`virtuheal_presession_done_${currentPatientId}`, '1');
+        localStorage.setItem(`virtuheal_daily_pain_checkin_${currentPatientId}`, todayDate);
       } catch { }
       setPreSessionCompletedMap((prev) => ({
         ...prev,
-        [currentPatientId]: true,
+        [currentPatientId]: todayDate,
       }));
       ensureDefaultDoctorWelcomeMessage(currentPatient);
     }
@@ -454,18 +491,17 @@ export default function PatientPortal({
     ensureDefaultDoctorWelcomeMessage,
   ]);
 
-  // Smart Chat Visibility: wait for pre-session pain check before auto-opening chat drawer
+  // Smart Mobile Chat Visibility: never open mobile drawer on desktop where chat is already docked side-by-side
   useEffect(() => {
     if (!currentPatientId || !isPreSessionPainDone) return;
     if (skipChatAutoOpenOnceRef.current[currentPatientId]) return;
     if (autoOpenedChatRef.current[currentPatientId]) return;
-    if (allMessages.length > 0 || doctorMessagesCount > 0) {
-      autoOpenedChatRef.current[currentPatientId] = true;
-      if (!isRegisterModalOpen && !activeOverlayRef.current) {
-        setActiveOverlay('chatDrawer');
-      }
+    autoOpenedChatRef.current[currentPatientId] = true;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
+    if (isMobile && hasUnreadChatMessages && !isRegisterModalOpen && !activeOverlayRef.current) {
+      setActiveOverlay('chatDrawer');
     }
-  }, [currentPatientId, isPreSessionPainDone, allMessages.length, doctorMessagesCount, isRegisterModalOpen]);
+  }, [currentPatientId, isPreSessionPainDone, hasUnreadChatMessages, isRegisterModalOpen]);
 
   // Escape & outside-click dismissal across single-layer overlays
   useEffect(() => {
@@ -509,7 +545,13 @@ export default function PatientPortal({
   const toggleNotifPopover = () => {
     clearControlledRegistrationIfOpen();
     setOverlayData(null);
-    setActiveOverlay((prev) => (prev === 'notifications' ? null : 'notifications'));
+    setActiveOverlay((prev) => {
+      const closing = prev === 'notifications';
+      if (closing && activePlanNotification) {
+        handleDismissPlanNotification(activePlanNotification);
+      }
+      return closing ? null : 'notifications';
+    });
   };
 
   const openChatDrawer = () => {
@@ -645,12 +687,15 @@ export default function PatientPortal({
     const enrichedExercise = verified
       ? {
           ...exercise,
+          guidedMode: verified.detectorKey || verified.id,
           detectorKey: verified.detectorKey || verified.id,
           trackingMode: verified.id,
           exerciseKey: verified.id,
           trackerProfile: verified.id,
           configId: verified.id,
           trackingPreset: verified.id,
+          sets: Number(exercise.sets) || verified.sets || 3,
+          reps: Number(exercise.reps) || verified.reps || 10,
         }
       : exercise;
     setOverlayData(enrichedExercise);
@@ -664,12 +709,56 @@ export default function PatientPortal({
   );
   const patientAnalyticsLogs = Array.isArray(patientAnalytics?.logs) ? patientAnalytics.logs : [];
 
-  // Compute today's completed exercises strictly against prescribed exercises
-  const [todayKey] = useState(() => toLocalDateKey());
+  // Compute today's completed exercises strictly against 24-hour completion window
+  const [currentTimeMs, setCurrentTimeMs] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setCurrentTimeMs(Date.now());
+    const interval = setInterval(tick, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  const activePlanSentAtMs = React.useMemo(() => {
+    const combined = [
+      ...(livePlanNotification ? [livePlanNotification] : []),
+      ...allPatientNotifications,
+      ...(Array.isArray(notificationsList) ? notificationsList : []),
+    ];
+    let latestMs = null;
+    for (const n of combined) {
+      if (!n || isGymOrLegacyVideo(n)) continue;
+      if (n.patientId && currentPatientId && n.patientId !== currentPatientId) continue;
+      if (n.type !== 'plan_updated' && n.type !== 'plan') continue;
+      if (!n.createdAt) continue;
+      const ms = new Date(n.createdAt).getTime();
+      if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+        latestMs = ms;
+      }
+    }
+    return latestMs;
+  }, [livePlanNotification, allPatientNotifications, notificationsList, currentPatientId]);
+
+  const todayKey = toLocalDateKey(currentTimeMs);
   const currentPatientOverrides = currentPatient?.id ? localCompletedOverrides[currentPatient.id] : undefined;
   const dailyGoalProgress = React.useMemo(
-    () => computeDailyGoalProgress(exercises, patientAnalyticsLogs, currentPatientOverrides, todayKey),
-    [exercises, patientAnalyticsLogs, currentPatientOverrides, todayKey]
+    () =>
+      computeDailyGoalProgress(
+        exercises,
+        patientAnalyticsLogs,
+        currentPatientOverrides,
+        todayKey,
+        currentTimeMs,
+        activePlanSentAtMs
+      ),
+    [exercises, patientAnalyticsLogs, currentPatientOverrides, todayKey, currentTimeMs, activePlanSentAtMs]
   );
   const {
     completedExerciseIds,
@@ -736,6 +825,14 @@ export default function PatientPortal({
       });
       if (notif.type && notif.type !== 'plan_updated' && notif.type !== 'plan') return;
       sounds.playSuccess();
+      setLocalCompletedOverrides((prev) => {
+        if (!prev[currentPatient.id]) return prev;
+        const next = { ...prev };
+        delete next[currentPatient.id];
+        return next;
+      });
+      setAiVerifiedIds(new Set());
+      setSelectedExerciseId(null);
       setPainClearedAtByPatient((prev) => ({
         ...prev,
         [currentPatient.id]: new Date().toISOString(),
@@ -1041,12 +1138,14 @@ export default function PatientPortal({
     const nextCompleted = !isCurrentlyComplete;
     const keys = getExerciseCandidateKeys(exercise);
 
+    const now = Date.now();
+    const expiresAt = now + 24 * 60 * 60 * 1000;
     setLocalCompletedOverrides(prev => {
       const nextForPatient = { ...(prev[currentPatient.id] || {}) };
       for (const k of keys) {
-        nextForPatient[k] = nextCompleted;
+        nextForPatient[k] = { done: nextCompleted, expiresAt, setAt: now };
       }
-      nextForPatient[exercise.id] = nextCompleted;
+      nextForPatient[exercise.id] = { done: nextCompleted, expiresAt, setAt: now };
       return {
         ...prev,
         [currentPatient.id]: nextForPatient,
@@ -1199,55 +1298,347 @@ export default function PatientPortal({
       });
   };
 
+  const renderCareTeamChatContent = ({ isDrawer = false } = {}) => (
+    <>
+      {/* Pinned Clinician Header (shrink-0) */}
+      <div className="p-3.5 sm:px-4 sm:py-3 border-b border-sky-900/10 bg-white/90 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="relative shrink-0">
+            {assignedDoctorObj?.avatar ? (
+              <img
+                src={assignedDoctorObj.avatar}
+                alt={doctorName}
+                className="w-9 h-9 rounded-xl object-cover shadow-sm ring-2 ring-sky-100"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-black text-xs shadow-sm ring-2 ring-sky-100">
+                {doctorName.split(' ').map(n => n[0]).slice(0, 2).join('')}
+              </div>
+            )}
+            <span
+              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white"
+              title="Care team online"
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="font-extrabold text-slate-900 text-xs sm:text-sm truncate">{doctorShort}</h3>
+              <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-sky-100 text-sky-800 shrink-0 whitespace-nowrap">
+                Care Team
+              </span>
+              {hasUnreadChatMessages && (
+                <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-100 text-rose-700 border border-rose-200 shrink-0 whitespace-nowrap">
+                  {unreadDoctorMessagesCount} Unread
+                </span>
+              )}
+            </div>
+            {isDoctorTyping ? (
+              <p className="text-[11px] font-bold text-sky-700 animate-pulse truncate">
+                {doctorTypingName || doctorShort} is typing...
+              </p>
+            ) : (
+              <p className="text-[11px] font-semibold text-slate-500 truncate">
+                {assignedDoctorObj?.title || 'Attending Physical Therapist'}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => (isDrawer ? closeOverlay() : setIsDesktopChatOpen(false))}
+          className="w-8 h-8 rounded-xl bg-slate-100/90 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          aria-label={isDrawer ? 'Minimize chat drawer' : 'Collapse chat sidebar'}
+          title={isDrawer ? 'Minimize chat drawer' : 'Collapse chat sidebar'}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      {/* Scrollable Message History (flex-1 min-h-0 overflow-y-auto) */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 py-3.5 space-y-3 bg-gradient-to-b from-sky-50/45 via-white/35 to-sky-50/35 scrollbar-thin">
+        <div className="flex justify-center my-1">
+          <span className="bg-white/85 border border-sky-900/10 text-slate-600 text-[10px] font-bold px-3 py-0.5 rounded-full uppercase tracking-wider shadow-2xs">
+            Care Team Thread
+          </span>
+        </div>
+
+        {allMessages.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-full text-center text-slate-500 p-4">
+            <FileText size={32} className="opacity-30 mb-2 text-sky-600" />
+            <p className="text-xs sm:text-sm font-bold text-slate-700">No messages yet. Start a conversation.</p>
+            <p className="text-[11px] text-slate-500 mt-1 max-w-[240px]">
+              Tap a quick reply below or write directly to {doctorShort}.
+            </p>
+          </div>
+        ) : (
+          allMessages.map((msg, index) => {
+            const isDoctor = msg.sender === 'doctor' || msg.sender_id === 'doctor';
+            const messageContent = msg.message_text || msg.text || '';
+
+            return (
+              <div
+                key={`chat-${isDrawer ? 'm' : 'd'}-${msg.id || index}`}
+                className={`flex gap-2 items-end min-w-0 ${isDoctor ? 'justify-start' : 'justify-end'}`}
+              >
+                {isDoctor && (
+                  assignedDoctorObj?.avatar ? (
+                    <img
+                      src={assignedDoctorObj.avatar}
+                      alt={doctorShort}
+                      className="w-6 h-6 rounded-full object-cover shrink-0 mb-1 shadow-xs border border-sky-200"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0 mb-1 shadow-xs">
+                      {doctorShort.split(' ').map(n => n[0]).slice(0, 2).join('')}
+                    </div>
+                  )
+                )}
+
+                <div className={`flex flex-col ${isDoctor ? 'items-start' : 'items-end'} max-w-[88%] min-w-0`}>
+                  <div
+                    className={`w-full max-w-full min-w-0 overflow-hidden text-[13px] leading-relaxed ${
+                      isDoctor
+                        ? 'bg-slate-100/95 text-slate-800 rounded-2xl rounded-bl-sm px-3.5 py-2 border border-white/80 shadow-2xs'
+                        : 'bg-gradient-to-r from-sky-500 to-blue-600 text-white rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm'
+                    }`}
+                  >
+                    {isDoctor && (
+                      <div className="flex items-center gap-1.5 mb-1 pb-1 border-b border-slate-200/70 flex-wrap min-w-0">
+                        <span className="text-[10.5px] font-black text-sky-800 truncate">{doctorShort}</span>
+                        <span className="text-[9px] bg-white/90 text-sky-700 px-1.5 py-0.2 rounded font-bold shrink-0">
+                          PT
+                        </span>
+                      </div>
+                    )}
+
+                    {messageContent.includes('📄 Uploaded Medical Report:') ? (
+                      <div
+                        className={`p-2 rounded-xl border text-xs leading-relaxed min-w-0 ${
+                          isDoctor
+                            ? 'bg-white/90 border-sky-200 text-slate-800'
+                            : 'bg-sky-700/40 border-sky-300/40 text-white'
+                        }`}
+                      >
+                        <span className="font-bold flex items-center gap-1 mb-1 text-[10px] uppercase tracking-wider">
+                          <FileText size={12} />
+                          Hospital Intake Document Attached
+                        </span>
+                        <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">{messageContent}</p>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">{messageContent}</p>
+                    )}
+
+                    {msg.videoUrl && (
+                      <div
+                        onClick={() => {
+                          openVideoPreviewModal({
+                            title: msg.title || 'Therapist Attached Exercise Demonstration',
+                            videoUrl: msg.videoUrl,
+                            thumbnail: msg.thumbnail,
+                            youtubeId: msg.youtubeId
+                          });
+                        }}
+                        className="mt-2 w-full max-w-full min-w-0 rounded-xl overflow-hidden border border-slate-200/80 bg-black cursor-pointer group shadow-sm"
+                      >
+                        <div className="relative aspect-video flex items-center justify-center">
+                          {msg.thumbnail ? (
+                            <img
+                              src={msg.thumbnail}
+                              alt={msg.title || 'Exercise video'}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-slate-900 flex items-center justify-center">
+                              <Play size={22} className="text-white opacity-70" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                            <div className="w-8 h-8 rounded-full bg-sky-500/90 text-white flex items-center justify-center group-hover:scale-110 transition-transform">
+                              <Play size={14} className="ml-0.5 fill-white" />
+                            </div>
+                          </div>
+                        </div>
+                        {msg.title && (
+                          <div className="p-2 bg-slate-900 text-white text-[11px] font-bold truncate">
+                            {msg.title}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      className={`flex items-center gap-1 mt-1 justify-end text-[10px] ${
+                        isDoctor ? 'text-slate-400' : 'text-sky-100'
+                      }`}
+                    >
+                      <span className="truncate">{msg.timestamp || 'Just now'}</span>
+                      {!isDoctor && (
+                        <CheckCheck size={12} className="text-sky-100 stroke-[2.5] shrink-0" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+
+        {isDoctorTyping && (
+          <div className="flex items-end gap-2 text-xs text-slate-500 animate-fade-in pl-1">
+            <div className="w-6 h-6 rounded-full bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0 mb-1 shadow-xs">
+              {doctorShort.split(' ').map(n => n[0]).slice(0, 2).join('')}
+            </div>
+            <div className="bg-slate-100/90 border border-white/80 px-3.5 py-2.5 rounded-2xl rounded-bl-sm shadow-2xs flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-600 animate-bounce [animation-delay:-0.3s]"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-600 animate-bounce [animation-delay:-0.15s]"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-600 animate-bounce"></span>
+            </div>
+          </div>
+        )}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Pinned 1-Tap Quick-Reply Chips Strip (shrink-0) */}
+      <div className="shrink-0 px-3 py-2 bg-white/85 border-t border-sky-900/10 flex items-center gap-1.5 overflow-x-auto scrollbar-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden min-w-0 w-full">
+        {[
+          "Finished today's routine",
+          'Mild soreness during raise',
+          'Severe pain',
+        ].map((chip) => (
+          <button
+            key={chip}
+            type="button"
+            onClick={() => handleSendMessage(chip)}
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer shrink-0 shadow-2xs ${
+              chip === 'Severe pain'
+                ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-800'
+                : 'bg-sky-50/90 hover:bg-sky-100 border-sky-200/80 text-sky-900'
+            }`}
+          >
+            {chip}
+          </button>
+        ))}
+      </div>
+
+      {/* Pinned Auto-Expanding Message Composer (shrink-0 pb-safe) */}
+      <div className="shrink-0 pb-safe px-3 py-2.5 border-t border-sky-900/10 bg-white/95 backdrop-blur-xl flex items-end gap-2 min-w-0 w-full">
+        <button
+          type="button"
+          onClick={() => handleSendMessage('📄 Attaching updated hospital progress report.')}
+          className="p-2 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-xl transition-colors cursor-pointer shrink-0"
+          title="Attach Progress Note"
+        >
+          <Paperclip size={16} />
+        </button>
+
+        <textarea
+          ref={isDrawer ? undefined : chatInputRef}
+          rows={1}
+          value={chatInput}
+          onChange={handleChatInputChange}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSendMessage();
+            }
+          }}
+          placeholder={`Message ${doctorShort}...`}
+          className="flex-1 min-w-0 min-h-[38px] max-h-[88px] px-3 py-2 bg-slate-100/90 focus:bg-white border border-slate-200 focus:border-sky-500 focus:ring-2 focus:ring-sky-400/30 rounded-xl text-[13px] leading-snug outline-none resize-none overflow-y-auto transition-all text-slate-900 placeholder-slate-400"
+        />
+
+        <button
+          type="button"
+          onClick={() => handleSendMessage()}
+          disabled={!chatInput.trim() || isSending}
+          className="p-2 h-[38px] w-[38px] bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 disabled:opacity-40 text-white rounded-xl shadow-sm transition-all active:scale-95 flex items-center justify-center shrink-0 cursor-pointer"
+          title="Send Message"
+          aria-label="Send message"
+        >
+          <Send size={15} />
+        </button>
+      </div>
+    </>
+  );
+
+  const handleToggleCareTeamChat = () => {
+    if (currentPatientId) {
+      setSeenDoctorCountByPatient((prev) => ({
+        ...prev,
+        [currentPatientId]: Math.max(prev[currentPatientId] ?? 0, doctorMessagesCount),
+      }));
+    }
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      setIsDesktopChatOpen((prev) => {
+        const next = !prev;
+        if (next) {
+          setTimeout(() => chatInputRef.current?.focus(), 60);
+        }
+        return next;
+      });
+    } else if (isChatDrawerOpen) {
+      closeOverlay();
+    } else {
+      openChatDrawer();
+    }
+  };
+
+  const activeExerciseTargetConfig = React.useMemo(
+    () => (activeExercise ? resolveUpperBodyExerciseConfig(activeExercise) : null),
+    [activeExercise]
+  );
+
   return (
     <div className="flex-1 min-w-0 w-full h-full min-h-0 flex flex-col overflow-hidden bg-transparent font-sans text-slate-900">
       {/* ============================================================== */}
       {/* PINNED TOP PATIENT ACCOUNT BAR & NAVIGATION CONTROLS           */}
       {/* ============================================================== */}
       <div className="shrink-0 z-30 bg-white/92 backdrop-blur-xl border-b border-sky-900/10 px-3 sm:px-5 lg:px-6 py-2.5 shadow-xs">
-        <div className="max-w-5xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
+        <div className="max-w-[1440px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 min-w-0">
           {/* Active Patient Identity */}
           <div className="flex items-center gap-3 select-none min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-sky-500 via-blue-600 to-sky-700 text-white flex items-center justify-center font-black text-base shadow-sm shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-500 via-blue-600 to-sky-700 text-white flex items-center justify-center font-black text-sm shadow-sm shrink-0">
               {currentPatient.name?.split(' ').map(n => n[0]).join('') || 'PT'}
             </div>
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-base sm:text-lg font-black text-slate-900 leading-tight truncate">{currentPatient.name}</span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-sky-50 text-sky-900 border border-sky-200 text-xs font-bold">
+                <span className="text-sm sm:text-base font-black text-slate-900 leading-tight truncate">{currentPatient.name}</span>
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-sky-50 text-sky-900 border border-sky-200 text-[11px] font-bold whitespace-nowrap">
                   {assignedDoctorObj?.avatar ? (
                     <img src={assignedDoctorObj.avatar} alt={doctorShort} className="w-3.5 h-3.5 rounded-full object-cover shrink-0" />
                   ) : (
-                    <Stethoscope size={12} className="text-sky-600" />
+                    <Stethoscope size={11} className="text-sky-600" />
                   )}
                   <span className="font-bold text-sky-900">{doctorShort}</span>
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+              <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
                 <strong className="text-sky-800">{currentPatient.condition}</strong>
-                <span className="text-slate-300">•</span>
-                <span className="font-mono text-[11px]">#{currentPatient.id}</span>
+                <span className="text-slate-300">&bull;</span>
+                <span className="font-mono text-[10.5px]">#{currentPatient.id}</span>
               </p>
             </div>
           </div>
 
           {/* Action buttons: Message Care Team, Log Pain, Hospital Report & Clinical Alerts */}
-          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               type="button"
-              onClick={() => (isChatDrawerOpen ? closeOverlay() : openChatDrawer())}
-              className={`px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-bold shadow-xs transition-all flex items-center gap-2 cursor-pointer active:scale-95 relative ${
-                isChatDrawerOpen
+              onClick={handleToggleCareTeamChat}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 relative whitespace-nowrap ${
+                isDesktopChatOpen || isChatDrawerOpen
                   ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white border-sky-600 shadow-sky-500/20'
                   : 'bg-white/85 hover:bg-sky-50 text-sky-900 border-sky-200/90'
               }`}
               id="patient-open-chat-btn"
               title={`Message ${doctorShort}`}
             >
-              <MessageSquare size={16} className={isChatDrawerOpen ? 'text-white' : 'text-sky-600'} />
-              <span className="whitespace-nowrap">
-                Message Care Team <span className="hidden md:inline font-semibold opacity-80">({doctorShort})</span>
+              <MessageSquare size={15} className={isDesktopChatOpen || isChatDrawerOpen ? 'text-white' : 'text-sky-600'} />
+              <span>
+                Message Care Team <span className="hidden xl:inline font-semibold opacity-85">({doctorShort})</span>
               </span>
               {hasUnreadChatMessages && (
                 <span
@@ -1264,23 +1655,23 @@ export default function PatientPortal({
               onClick={() =>
                 openPainCheckInModal(activeExercise?.configId || activeExercise?.id || null, null)
               }
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs sm:text-sm font-bold shadow-xs transition-all flex items-center gap-2 cursor-pointer active:scale-95"
+              className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
               id="patient-log-pain-btn"
               title="Log upper-body pain zone, sensation, and severity"
             >
-              <HeartPulse size={16} className="text-rose-600" />
+              <HeartPulse size={15} className="text-rose-600" />
               <span>Log Pain</span>
             </button>
 
             <button
               type="button"
               onClick={openReportModal}
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs sm:text-sm font-bold shadow-xs transition-all flex items-center gap-2 cursor-pointer active:scale-95"
+              className="px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
               id="patient-view-report-btn"
               title="Review uploaded hospital medical report, MRI scan and clinical notes"
             >
-              <FileText size={16} />
-              <span>Hospital Report</span>
+              <FileText size={15} />
+              <span>Hospital Portal</span>
             </button>
 
             {/* Patient Notifications Bell Popover */}
@@ -1394,7 +1785,13 @@ export default function PatientPortal({
         </div>
       </div>
 
-      {/* Scrollable Patient Recovery Content Area */}
+      {/* TWO-PANE RESPONSIVE WORKSPACE (Desktop: 70% Clinical Workspace + 30% Integrated Chat Sidebar) */}
+      <div
+        className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
+          isDesktopChatOpen ? 'lg:grid lg:grid-cols-[minmax(0,7fr)_minmax(310px,3fr)]' : ''
+        }`}
+      >
+      {/* Left 70%: Scrollable Patient Recovery Content Area */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-clip px-3 sm:px-5 lg:px-6 py-4">
         <div className="max-w-5xl mx-auto space-y-4 min-w-0">
 
@@ -1406,7 +1803,7 @@ export default function PatientPortal({
           </div>
         )}
 
-        {/* Uncluttered Single-Column Clinical Workspace (Chat opens via Slide-Over Drawer) */}
+        {/* Main Clinical Workspace Stack */}
         <div className="w-full min-w-0">
           
           {/* ============================================================== */}
@@ -1426,26 +1823,40 @@ export default function PatientPortal({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white">
-                        Safety Exercise Pause
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white whitespace-nowrap">
+                        CRITICAL ALERT
                       </span>
-                      <span className="text-[11px] font-bold text-rose-800">
-                        Level {pauseAlertLevel}/10 Pain Reported
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
+                        LEVEL {pauseAlertLevel}/10 PAIN REPORTED
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">
+                        Exercises Paused
                       </span>
                     </div>
                     <p className="text-xs sm:text-sm font-semibold text-slate-900 mt-1.5 leading-relaxed">
-                      High pain detected (Level {pauseAlertLevel}/10). Please pause your currently planned exercises for today—do not push through sharp or severe pain. {doctorShort} has been notified and will prepare a gentler, lighter recovery plan for you shortly.
+                      Today&apos;s exercises are paused for safety—do not push through sharp or severe pain. {doctorShort} has been notified and will prepare a gentler recovery plan shortly.
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={openChatDrawer}
-                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-800 border border-rose-200 text-xs font-extrabold shadow-xs transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <MessageSquare size={14} />
-                  <span>Message {doctorShort}</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document.getElementById('patient-exercise-plan')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Review Recovery Plan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleCareTeamChat}
+                    className="lg:hidden px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-800 border border-rose-200 text-xs font-extrabold shadow-xs transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                  >
+                    <MessageSquare size={14} />
+                    <span>Message {doctorShort}</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1855,12 +2266,17 @@ export default function PatientPortal({
                           <span className="px-2.5 py-0.5 rounded-lg bg-sky-50 border border-sky-200 font-bold text-sky-900">
                             {activeExercise.sets || 3} Sets × {typeof activeExercise.reps === 'number' ? `${activeExercise.reps} Reps` : activeExercise.reps}
                           </span>
+                          {activeExerciseTargetConfig && (
+                            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 font-bold text-emerald-800 tabular-nums">
+                              Target ROM: {activeExerciseTargetConfig.targetMinDeg}&deg;&ndash;{activeExerciseTargetConfig.targetMaxDeg}&deg;
+                            </span>
+                          )}
                           <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 font-semibold text-slate-700">
                             {activeExercise.target ? activeExercise.target.split(',')[0] : 'Upper Body'}
                           </span>
                           {activeExercise.category && (
                             <span className="text-slate-500 font-medium">
-                              • {activeExercise.category}
+                              &bull; {activeExercise.category}
                             </span>
                           )}
                         </div>
@@ -1886,7 +2302,7 @@ export default function PatientPortal({
                           {isHighPainPaused ? <Lock size={15} /> : <Play size={15} className="fill-current" />}
                           <span>
                             {isHighPainPaused
-                              ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                              ? 'PAUSED — Awaiting Lighter Plan'
                               : 'Start Guided Exercise'}
                           </span>
                         </button>
@@ -1922,7 +2338,7 @@ export default function PatientPortal({
 
             {/* COMPACT EXERCISE LIST */}
             {exercises.length > 0 && (
-            <div className="bg-white/85 backdrop-blur-xl rounded-2xl shadow-sm border border-sky-900/10 p-4 sm:p-5 space-y-3">
+            <div id="patient-exercise-plan" className="bg-white/85 backdrop-blur-xl rounded-2xl shadow-sm border border-sky-900/10 p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-900/10">
                 <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
                   <Layers size={16} className="text-sky-700" />
@@ -2021,7 +2437,7 @@ export default function PatientPortal({
                           {isHighPainPaused ? <Lock size={12} /> : <Play size={12} className="fill-current" />}
                           <span>
                             {isHighPainPaused
-                              ? `Paused — Awaiting Lighter Plan from ${doctorShort}`
+                              ? 'PAUSED — Awaiting Lighter Plan'
                               : 'Start Guided Exercise'}
                           </span>
                         </button>
@@ -2116,13 +2532,24 @@ export default function PatientPortal({
         </div>
       </div>
 
+      {/* Right 30% Desktop Sidebar: Integrated Non-Overlapping Care Team & Doctor Chat */}
+      {isDesktopChatOpen && (
+        <aside
+          aria-label={`Care Team Chat with ${doctorShort}`}
+          className="hidden lg:flex flex-col h-full min-h-0 border-l border-sky-900/10 bg-white/88 backdrop-blur-xl overflow-hidden min-w-0"
+        >
+          {renderCareTeamChatContent({ isDrawer: false })}
+        </aside>
+      )}
+      </div>
+
       {/* ============================================================== */}
-      {/* ICE SHEET FROSTED-GLASS SLIDE-OVER CHAT DRAWER (z-50)          */}
+      {/* MOBILE / TABLET COLLAPSIBLE CARE TEAM CHAT DRAWER (< 1024px)   */}
       {/* ============================================================== */}
       {isChatDrawerOpen && (
         <>
           <div
-            className="fixed inset-0 z-[45] bg-slate-950/35 backdrop-blur-xs animate-fade-in"
+            className="lg:hidden fixed inset-0 z-[45] bg-slate-950/35 backdrop-blur-xs animate-fade-in"
             onClick={closeOverlay}
             aria-hidden="true"
           />
@@ -2130,264 +2557,9 @@ export default function PatientPortal({
             role="dialog"
             aria-modal="true"
             aria-label={`Chat with ${doctorShort}`}
-            className="fixed inset-0 sm:inset-auto sm:top-4 sm:right-4 sm:bottom-4 sm:w-[400px] z-50 flex flex-col h-full max-h-[100dvh] sm:max-h-[calc(100dvh-2rem)] rounded-none sm:rounded-3xl bg-white/85 backdrop-blur-2xl border border-white/90 shadow-[0_24px_60px_rgba(14,116,144,0.14)] overflow-hidden min-w-0 animate-fade-in"
+            className="lg:hidden fixed inset-0 sm:inset-auto sm:top-4 sm:right-4 sm:bottom-4 sm:w-[400px] z-50 flex flex-col h-full max-h-[100dvh] sm:max-h-[calc(100dvh-2rem)] rounded-none sm:rounded-3xl bg-white/90 backdrop-blur-2xl border border-white/90 shadow-[0_24px_60px_rgba(14,116,144,0.14)] overflow-hidden min-w-0 animate-fade-in"
           >
-            {/* Pinned Clinician Header (shrink-0) */}
-            <div className="p-3.5 sm:px-4 sm:py-3.5 border-b border-sky-900/10 bg-white/80 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 min-w-0">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className="relative shrink-0">
-                  {assignedDoctorObj?.avatar ? (
-                    <img
-                      src={assignedDoctorObj.avatar}
-                      alt={doctorName}
-                      className="w-10 h-10 rounded-2xl object-cover shadow-sm ring-2 ring-sky-100"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-black text-xs shadow-sm ring-2 ring-sky-100">
-                      {doctorName.split(' ').map(n => n[0]).slice(0, 2).join('')}
-                    </div>
-                  )}
-                  <span
-                    className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white"
-                    title="Care team online"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <h3 className="font-extrabold text-slate-900 text-sm truncate">{doctorShort}</h3>
-                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-sky-100 text-sky-800 shrink-0">
-                      Care Team
-                    </span>
-                    {hasUnreadChatMessages && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
-                        {unreadDoctorMessagesCount} Unread
-                      </span>
-                    )}
-                  </div>
-                  {isDoctorTyping ? (
-                    <p className="text-[11px] font-bold text-sky-700 animate-pulse truncate">
-                      {doctorTypingName || doctorShort} is typing...
-                    </p>
-                  ) : (
-                    <p className="text-[11px] font-semibold text-slate-500 truncate">
-                      {assignedDoctorObj?.title || 'Attending Physical Therapist'}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={closeOverlay}
-                className="w-9 h-9 rounded-xl bg-slate-100/90 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                aria-label="Minimize chat drawer"
-                title="Minimize chat drawer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Scrollable Message History (flex-1 min-h-0 overflow-y-auto) */}
-            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 bg-gradient-to-b from-sky-50/45 via-white/35 to-sky-50/35 scrollbar-thin">
-              <div className="flex justify-center my-1">
-                <span className="bg-white/85 border border-sky-900/10 text-slate-600 text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-wider shadow-2xs">
-                  Today
-                </span>
-              </div>
-
-              {allMessages.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-center text-slate-500 p-4">
-                  <FileText size={36} className="opacity-30 mb-2 text-sky-600" />
-                  <p className="text-sm font-bold text-slate-700">No messages yet. Start a conversation.</p>
-                  <p className="text-xs text-slate-500 mt-1 max-w-[240px]">
-                    Tap a quick reply below or write directly to {doctorShort}.
-                  </p>
-                </div>
-              ) : (
-                allMessages.map((msg, index) => {
-                  const isDoctor = msg.sender === 'doctor' || msg.sender_id === 'doctor';
-                  const messageContent = msg.message_text || msg.text || '';
-
-                  return (
-                    <div
-                      key={`drawer-${msg.id || index}`}
-                      className={`flex gap-2 items-end min-w-0 ${isDoctor ? 'justify-start' : 'justify-end'}`}
-                    >
-                      {isDoctor && (
-                        assignedDoctorObj?.avatar ? (
-                          <img
-                            src={assignedDoctorObj.avatar}
-                            alt={doctorShort}
-                            className="w-7 h-7 rounded-full object-cover shrink-0 mb-1 shadow-xs border border-sky-200"
-                          />
-                        ) : (
-                          <div className="w-7 h-7 rounded-full bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0 mb-1 shadow-xs">
-                            {doctorShort.split(' ').map(n => n[0]).slice(0, 2).join('')}
-                          </div>
-                        )
-                      )}
-
-                      <div className={`flex flex-col ${isDoctor ? 'items-start' : 'items-end'} max-w-[85%] min-w-0`}>
-                        <div
-                          className={`w-full max-w-full min-w-0 overflow-hidden text-[14px] leading-relaxed ${
-                            isDoctor
-                              ? 'bg-slate-100/90 text-slate-800 rounded-2xl rounded-bl-sm px-4 py-2.5 border border-white/80 shadow-2xs'
-                              : 'bg-gradient-to-r from-sky-500 to-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-2.5 shadow-sm'
-                          }`}
-                        >
-                          {isDoctor && (
-                            <div className="flex items-center gap-1.5 mb-1 pb-1 border-b border-slate-200/70 flex-wrap min-w-0">
-                              <span className="text-[11px] font-black text-sky-800 truncate">{doctorShort}</span>
-                              <span className="text-[9px] bg-white/90 text-sky-700 px-1.5 py-0.2 rounded font-bold shrink-0">
-                                Physical Therapist
-                              </span>
-                            </div>
-                          )}
-
-                          {messageContent.includes('📄 Uploaded Medical Report:') ? (
-                            <div
-                              className={`p-2.5 rounded-xl border text-xs leading-relaxed min-w-0 ${
-                                isDoctor
-                                  ? 'bg-white/90 border-sky-200 text-slate-800'
-                                  : 'bg-sky-700/40 border-sky-300/40 text-white'
-                              }`}
-                            >
-                              <span className="font-bold flex items-center gap-1 mb-1 text-[11px] uppercase tracking-wider">
-                                <FileText size={13} />
-                                Hospital Intake Document Attached
-                              </span>
-                              <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">{messageContent}</p>
-                            </div>
-                          ) : (
-                            <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">{messageContent}</p>
-                          )}
-
-                          {msg.videoUrl && (
-                            <div
-                              onClick={() => {
-                                openVideoPreviewModal({
-                                  title: msg.title || 'Therapist Attached Exercise Demonstration',
-                                  videoUrl: msg.videoUrl,
-                                  thumbnail: msg.thumbnail,
-                                  youtubeId: msg.youtubeId
-                                });
-                              }}
-                              className="mt-2.5 w-full max-w-full min-w-0 rounded-xl overflow-hidden border border-slate-200/80 bg-black cursor-pointer group shadow-sm"
-                            >
-                              <div className="relative aspect-video flex items-center justify-center">
-                                {msg.thumbnail ? (
-                                  <img
-                                    src={msg.thumbnail}
-                                    alt={msg.title || 'Exercise video'}
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full bg-slate-900 flex items-center justify-center">
-                                    <Play size={24} className="text-white opacity-70" />
-                                  </div>
-                                )}
-                                <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                                  <div className="w-9 h-9 rounded-full bg-sky-500/90 text-white flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <Play size={15} className="ml-0.5 fill-white" />
-                                  </div>
-                                </div>
-                              </div>
-                              {msg.title && (
-                                <div className="p-2 bg-slate-900 text-white text-xs font-bold truncate">
-                                  {msg.title}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          <div
-                            className={`flex items-center gap-1 mt-1.5 justify-end text-[10px] ${
-                              isDoctor ? 'text-slate-400' : 'text-sky-100'
-                            }`}
-                          >
-                            <span className="truncate">{msg.timestamp || 'Just now'}</span>
-                            {!isDoctor && (
-                              <CheckCheck size={13} className="text-sky-100 stroke-[2.5] shrink-0" />
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-
-              {isDoctorTyping && (
-                <div className="flex items-end gap-2 text-xs text-slate-500 animate-fade-in pl-1">
-                  <div className="w-7 h-7 rounded-full bg-gradient-to-r from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0 mb-1 shadow-xs">
-                    {doctorShort.split(' ').map(n => n[0]).slice(0, 2).join('')}
-                  </div>
-                  <div className="bg-slate-100/90 border border-white/80 px-4 py-3 rounded-2xl rounded-bl-sm shadow-2xs flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-sky-600 animate-bounce [animation-delay:-0.3s]"></span>
-                    <span className="w-2 h-2 rounded-full bg-sky-600 animate-bounce [animation-delay:-0.15s]"></span>
-                    <span className="w-2 h-2 rounded-full bg-sky-600 animate-bounce"></span>
-                  </div>
-                </div>
-              )}
-
-              <div ref={messagesEndRef} />
-            </div>
-
-            {/* Pinned 1-Tap Quick-Reply Chips Strip (shrink-0) */}
-            <div className="shrink-0 px-4 py-2.5 bg-white/75 border-t border-sky-900/10 flex items-center gap-2 overflow-x-auto scrollbar-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden min-w-0 w-full">
-              {[
-                "Finished today's routine",
-                'Mild soreness during raise',
-                'Can we review my form?',
-              ].map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => handleSendMessage(chip)}
-                  className="px-3 py-1.5 rounded-full bg-sky-50/90 hover:bg-sky-100 border border-sky-200/80 text-sky-900 text-xs font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer shrink-0 shadow-2xs"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-
-            {/* Pinned Auto-Expanding Message Composer (shrink-0 pb-safe) */}
-            <div className="shrink-0 pb-safe px-3.5 pt-2.5 border-t border-sky-900/10 bg-white/95 backdrop-blur-xl flex items-end gap-2 min-w-0 w-full">
-              <button
-                type="button"
-                onClick={() => handleSendMessage('📄 Attaching updated hospital progress report.')}
-                className="p-2.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-xl transition-colors cursor-pointer shrink-0"
-                title="Attach Progress Note"
-              >
-                <Paperclip size={18} />
-              </button>
-
-              <textarea
-                ref={chatInputRef}
-                rows={1}
-                value={chatInput}
-                onChange={handleChatInputChange}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSendMessage();
-                  }
-                }}
-                placeholder={`Message ${doctorShort}...`}
-                className="flex-1 min-w-0 min-h-[42px] max-h-[96px] px-3.5 py-2.5 bg-slate-100/90 focus:bg-white border border-slate-200 focus:border-sky-500 focus:ring-2 focus:ring-sky-400/30 rounded-2xl text-[14px] leading-snug outline-none resize-none overflow-y-auto transition-all text-slate-900 placeholder-slate-400"
-              />
-
-              <button
-                type="button"
-                onClick={() => handleSendMessage()}
-                disabled={!chatInput.trim() || isSending}
-                className="p-2.5 h-[42px] w-[42px] bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 disabled:opacity-40 text-white rounded-2xl shadow-md shadow-sky-600/25 transition-all active:scale-95 flex items-center justify-center shrink-0 cursor-pointer"
-                title="Send Message"
-                aria-label="Send message"
-              >
-                <Send size={16} />
-              </button>
-            </div>
+            {renderCareTeamChatContent({ isDrawer: true })}
           </aside>
         </>
       )}
@@ -2475,12 +2647,14 @@ export default function PatientPortal({
             if (ex?.id) {
               setAiVerifiedIds(prev => new Set(prev).add(ex.id));
               const keys = getExerciseCandidateKeys(ex);
+              const now = Date.now();
+              const expiresAt = now + 24 * 60 * 60 * 1000;
               setLocalCompletedOverrides(prev => {
                 const nextForPatient = { ...(prev[currentPatient.id] || {}) };
                 for (const k of keys) {
-                  nextForPatient[k] = true;
+                  nextForPatient[k] = { done: true, expiresAt, setAt: now };
                 }
-                nextForPatient[ex.id] = true;
+                nextForPatient[ex.id] = { done: true, expiresAt, setAt: now };
                 return {
                   ...prev,
                   [currentPatient.id]: nextForPatient,
@@ -2512,18 +2686,19 @@ export default function PatientPortal({
           exerciseId={painModalMeta?.exerciseId || null}
           exerciseTitle={painModalMeta?.exerciseTitle || null}
           onSaved={(res) => {
+            const todayDate = toLocalDateKey();
             try {
-              sessionStorage.setItem(`virtuheal_presession_done_${currentPatient.id}`, '1');
+              localStorage.setItem(`virtuheal_daily_pain_checkin_${currentPatient.id}`, todayDate);
             } catch { }
             const hasHighPain = Array.isArray(res?.created)
-              ? res.created.some((l) => Number(l.severity) >= 7 || l.sensation === 'Sharp')
+              ? res.created.some((l) => Number(l.severity) >= 7)
               : false;
             if (hasHighPain) {
               skipChatAutoOpenOnceRef.current[currentPatient.id] = true;
             }
             setPreSessionCompletedMap((prev) => ({
               ...prev,
-              [currentPatient.id]: true,
+              [currentPatient.id]: todayDate,
             }));
             ensureDefaultDoctorWelcomeMessage(currentPatient);
             if (Array.isArray(res?.painLogs)) {
@@ -2558,10 +2733,8 @@ export default function PatientPortal({
             }
             setSwitchToast(
               hasHighPain
-                ? `High pain alert sent to ${doctorShort}. Planned exercises paused safely.`
-                : res?.savedLocally
-                  ? 'Pain check-in saved & care team alert queued.'
-                  : 'Pain check-in saved & Dr. care team notified.'
+                ? `Extreme pain alert sent to ${doctorShort}. Planned exercises paused safely.`
+                : 'Pain log saved to your chart.'
             );
             setTimeout(() => setSwitchToast(''), 4000);
           }}

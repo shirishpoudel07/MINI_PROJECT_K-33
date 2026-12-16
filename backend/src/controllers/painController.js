@@ -212,7 +212,7 @@ export const createPainLog = async (req, res) => {
       assignedDoctorId: resolvedDoctorId,
     });
 
-    const isHighPriority = numSeverity >= 7 || cleanSensation === 'Sharp';
+    const isHighPriority = numSeverity >= 7;
     const zoneLabels = uniqueZones
       .map((z) => UPPER_BODY_ZONE_MAP[z]?.label || z)
       .join(', ');
@@ -220,7 +220,7 @@ export const createPainLog = async (req, res) => {
       patient.assignedDoctor || 'your clinician';
 
     let clinicianNotification = null;
-    if (notifPayload) {
+    if (isHighPriority && notifPayload) {
       const createdNotif = await prisma.notification.create({
         data: {
           id: notifPayload.id,
@@ -365,8 +365,9 @@ export const createPainLog = async (req, res) => {
             condition: patient.condition,
             assignedDoctorId: resolvedDoctorId,
           });
+          const isHighPriority = numSeverity >= 7;
           let clinicianNotification = null;
-          if (notifPayload) {
+          if (isHighPriority && notifPayload) {
             const savedNotif = {
               id: notifPayload.id,
               patientId: cleanPatientId,
@@ -393,7 +394,6 @@ export const createPainLog = async (req, res) => {
               painLogId: notifPayload.painLogId,
             };
           }
-          const isHighPriority = numSeverity >= 7 || cleanSensation === 'Sharp';
           const zoneLabels = uniqueZones
             .map((z) => UPPER_BODY_ZONE_MAP[z]?.label || z)
             .join(', ');

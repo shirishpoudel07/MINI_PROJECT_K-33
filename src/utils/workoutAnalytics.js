@@ -292,16 +292,42 @@ export function getExerciseCandidateKeys(ex) {
   return Array.from(new Set(keys));
 }
 
+const DAILY_RESET_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function isLogActiveIn24hCycle(raw, todayKey, nowMs = Date.now(), planSentAtMs = null) {
+  const norm = normalizeWorkoutLog(raw);
+  if (!norm) return false;
+  const rawCompletedAt = raw?.completedAt ? String(raw.completedAt) : '';
+  const hasExactTimestamp = Boolean(rawCompletedAt && !rawCompletedAt.endsWith('T12:00:00.000Z') && !rawCompletedAt.endsWith('T12:00:00'));
+  const hasActivePlanReset = Number.isFinite(planSentAtMs) && planSentAtMs > 0;
+  if (hasExactTimestamp) {
+    const ms = new Date(rawCompletedAt).getTime();
+    if (Number.isFinite(ms)) {
+      if (hasActivePlanReset && ms < planSentAtMs) {
+        return false;
+      }
+      const ageMs = nowMs - ms;
+      return ageMs >= 0 && ageMs < DAILY_RESET_WINDOW_MS;
+    }
+  }
+  // Legacy date-only logs lack an exact timestamp to prove they were done after the new plan
+  if (hasActivePlanReset) return false;
+  return norm.date === todayKey;
+}
+
 /**
- * Compute Daily Exercise Goal completion strictly from today's actual workout logs
- * matched against each currently prescribed exercise (plus explicit same-day overrides).
+ * Compute Daily Exercise Goal completion strictly from workout logs within the
+ * active 24-hour cycle (or since the latest newly sent plan notification, whichever is more recent).
+ * Resets automatically after 24 hours or when a doctor sends a new plan without losing history.
  * Clamped to [0, 100]% and returns 0% cleanly when no logs/exercises exist.
  */
 export function computeDailyGoalProgress(
   exercises = [],
   logs = [],
   todayOverrides = {},
-  todayKey = toLocalDateKey()
+  todayKey = toLocalDateKey(),
+  nowMs = Date.now(),
+  planSentAtMs = null
 ) {
   const list = Array.isArray(exercises) ? exercises : [];
   if (list.length === 0) {
@@ -313,10 +339,10 @@ export function computeDailyGoalProgress(
     };
   }
 
-  const todayLogs = (Array.isArray(logs) ? logs : []).filter((raw) => {
-    const norm = normalizeWorkoutLog(raw);
-    return norm && norm.date === todayKey;
-  });
+  const todayLogs = (Array.isArray(logs) ? logs : []).filter((raw) =>
+    isLogActiveIn24hCycle(raw, todayKey, nowMs, planSentAtMs)
+  );
+  const hasActivePlanReset = Number.isFinite(planSentAtMs) && planSentAtMs > 0;
 
   const loggedIdentifiers = new Set();
   const loggedTitles = new Set();
@@ -334,9 +360,22 @@ export function computeDailyGoalProgress(
     const keys = getExerciseCandidateKeys(ex);
     let explicitOverride = null;
     for (const k of keys) {
-      if (typeof overrides[k] === 'boolean') {
-        explicitOverride = overrides[k];
-        break;
+      const entry = overrides[k];
+      if (typeof entry === 'boolean') {
+        if (!hasActivePlanReset) {
+          explicitOverride = entry;
+          break;
+        }
+        continue;
+      }
+      if (entry && typeof entry === 'object' && typeof entry.done === 'boolean') {
+        const notExpired = !Number.isFinite(entry.expiresAt) || nowMs < entry.expiresAt;
+        const afterPlanReset =
+          !hasActivePlanReset || (Number.isFinite(entry.setAt) && entry.setAt >= planSentAtMs);
+        if (notExpired && afterPlanReset) {
+          explicitOverride = entry.done;
+          break;
+        }
       }
     }
 

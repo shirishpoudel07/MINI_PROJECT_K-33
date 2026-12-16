@@ -6,6 +6,7 @@ import {
   UPPER_BODY_ZONE_MAP,
   aggregatePainByZone,
   evaluatePainRedFlags,
+  evaluateHighPainSafetyLock,
   filterPainLogsByTimeframe,
   formatPainTimestamp,
   getStoredPainLogs,
@@ -92,7 +93,21 @@ export default function DoctorPainHeatmap({ patient }) {
     [filteredLogs, allLogs]
   );
 
-  const redFlag = useMemo(() => evaluatePainRedFlags(allLogs), [allLogs]);
+  const rawRedFlag = useMemo(() => evaluatePainRedFlags(allLogs), [allLogs]);
+  const safetyLock = useMemo(
+    () =>
+      evaluateHighPainSafetyLock({
+        painLogs: allLogs,
+        activeVideos: patient?.activeVideos ?? [],
+        notifications: patient?.notifications ?? [],
+      }),
+    [allLogs, patient?.activeVideos, patient?.notifications]
+  );
+  const showActiveRedFlag = rawRedFlag.isRedFlag && safetyLock.isPaused;
+  const redFlag = useMemo(
+    () => (showActiveRedFlag ? rawRedFlag : { ...rawRedFlag, isRedFlag: false }),
+    [rawRedFlag, showActiveRedFlag]
+  );
 
   const reportedZonesList = useMemo(
     () =>

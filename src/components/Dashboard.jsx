@@ -3,7 +3,7 @@ import { AlertCircle, Clock, CheckCircle2, MessageSquare, Video, Calendar, Arrow
 import { fetchDashboardSummary } from '../api/client';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 import { computePatientAnalytics, toLocalDateKey } from '../utils/workoutAnalytics';
-import { evaluatePainRedFlags, getStoredPainLogs, buildPainNotificationFromLogs } from '../utils/painAnalytics';
+import { evaluateHighPainSafetyLock, getStoredPainLogs, buildPainNotificationFromLogs } from '../utils/painAnalytics';
 import { resolveClinicalMediaForExercise } from '../data/verifiedExercises';
 import { getStoredVideoLibrary } from '../utils/adminStore';
 import DoctorPainInspectionModal from './DoctorPainInspectionModal';
@@ -43,10 +43,13 @@ export default function Dashboard({
   // Real items needing clinician action strictly from high-rated pain logs, 0 consistency/streak, low adherence & unread messages
   const realAttentionItems = [];
   cohortWithAnalytics.forEach(({ patient: p, analytics, painLogs }) => {
-    const redFlag = evaluatePainRedFlags(painLogs);
-    const highPainLog = painLogs.find((l) => Number(l?.severity) >= 7) || redFlag.triggeringLog || null;
-    if (redFlag.isRedFlag || highPainLog) {
-      const targetLog = highPainLog || painLogs[0];
+    const painLock = evaluateHighPainSafetyLock({
+      painLogs,
+      activeVideos: p?.activeVideos ?? [],
+      notifications: p?.notifications ?? [],
+    });
+    if (painLock.isPaused && painLock.latestHighPain) {
+      const targetLog = painLock.latestHighPain;
       const notifPreview = buildPainNotificationFromLogs([targetLog], p);
       realAttentionItems.push({
         id: p.id,

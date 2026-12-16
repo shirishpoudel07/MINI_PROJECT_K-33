@@ -134,15 +134,18 @@ export default function PainCheckInModal({
       const serverLogs = Array.isArray(response?.painLogs) ? response.painLogs : [];
       const persisted = saveStoredPainLogs(cleanPatientId, serverLogs);
 
-      if (response?.notification) {
-        upsertDoctorPainNotification(response.notification);
-      } else {
-        const createdFallbackNotif = buildPainNotificationFromLogs(
-          response?.created || serverLogs.slice(0, 1),
-          { id: cleanPatientId, name: patientName, assignedDoctorId: doctorId }
-        );
-        if (createdFallbackNotif) {
-          upsertDoctorPainNotification(createdFallbackNotif);
+      const isExtremePain = numSeverity >= 7;
+      if (isExtremePain) {
+        if (response?.notification) {
+          upsertDoctorPainNotification(response.notification);
+        } else {
+          const createdFallbackNotif = buildPainNotificationFromLogs(
+            response?.created || serverLogs.slice(0, 1),
+            { id: cleanPatientId, name: patientName, assignedDoctorId: doctorId }
+          );
+          if (createdFallbackNotif) {
+            upsertDoctorPainNotification(createdFallbackNotif);
+          }
         }
       }
 
@@ -177,17 +180,20 @@ export default function PainCheckInModal({
         const existing = getStoredPainLogs(cleanPatientId, []);
         const mergedLogs = saveStoredPainLogs(cleanPatientId, [...created, ...existing]);
         const redFlag = evaluatePainRedFlags(mergedLogs);
-        const clinicianNotif = buildPainNotificationFromLogs(created, {
-          id: cleanPatientId,
-          name: patientName,
-          assignedDoctorId: doctorId,
-        });
+        const isExtremePain = numSeverity >= 7;
+        const clinicianNotif = isExtremePain
+          ? buildPainNotificationFromLogs(created, {
+              id: cleanPatientId,
+              name: patientName,
+              assignedDoctorId: doctorId,
+            })
+          : null;
         if (clinicianNotif) {
           upsertDoctorPainNotification(clinicianNotif);
         }
 
         let offlineAutoMessage = null;
-        if (numSeverity >= 7 || sensation === 'Sharp') {
+        if (numSeverity >= 7) {
           const offlineAlertText = `Care Team Alert: High pain detected (${sensation}, Level ${numSeverity}/10 on ${allZoneLabels}). We have paused your currently planned exercises for today—your report has been sent to your clinician, who will prepare a gentler recovery plan shortly.`;
           offlineAutoMessage = {
             id: `msg-pain-alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

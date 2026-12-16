@@ -13,14 +13,14 @@
  *     4. shoulder_flexion    - Seated Forward Arm Raise (straight-arm front lift 35° -> 85°+ -> 35°)
  */
 
-export const POSITIONING_GATE_MS = 0;
-export const VISIBILITY_THRESHOLD = 0.4;
-export const EMA_ALPHA = 0.45;
-export const HYSTERESIS_FRAMES = 2;
-export const REP_COOLDOWN_MS = 300;
-export const MIN_REP_DURATION_MS = 400;
-export const FRAME_MIN_BOUND = -0.1;
-export const FRAME_MAX_BOUND = 1.1;
+export const POSITIONING_GATE_MS = 900; // "Ready First" steady hold in starting pose (~0.8-1.2s)
+export const VISIBILITY_THRESHOLD = 0.35; // Minimum landmark visibility confidence
+export const EMA_ALPHA = 0.42; // Smooth angle tracking without sluggish lag
+export const HYSTERESIS_FRAMES = 2; // Minimal frame dwell against micro-flicker
+export const REP_COOLDOWN_MS = 250; // Debounce between consecutive reps
+export const MIN_REP_DURATION_MS = 320; // Forgiving minimum rep duration
+export const FRAME_MIN_BOUND = 0.02; // Strict camera frame margin (clipped edge = out of frame)
+export const FRAME_MAX_BOUND = 0.98;
 
 export const HUD_COLORS = {
   GOOD: '#10B981',       // Luminous Emerald Mint (Optimal alignment / Target reached)
@@ -62,7 +62,6 @@ export const GYM_MEDIA_PATTERNS = [
   'quad set',
   'straight leg raise',
   'heel slide',
-  'wall crawl',
   'photo-1571019614242-c5c5dee9f50b',
 ];
 
@@ -118,7 +117,7 @@ export const VERIFIED_EXERCISES = [
     category: 'Shoulder Mobility',
     target: 'Hip (23/24) -> Shoulder (11/12) -> Elbow (13/14)',
     jointAngleSummary: 'Lateral Arm Raise (<42° → >72° → <42°)',
-    instructions: 'Raise your arm smoothly out to the side toward shoulder height (>72°), then lower back down (<42°).',
+    instructions: 'Raise your arm smoothly out to the side past shoulder height (>72°), then lower back down (<42°).',
     sets: 2,
     reps: 10,
     defaultSets: 2,
@@ -128,16 +127,16 @@ export const VERIFIED_EXERCISES = [
     thumbnail: 'https://img.youtube.com/vi/F_e3U4-Hbr8/hqdefault.jpg',
     duration: '2:00',
     completionCount: 0,
-    trackingJoints: ['hip', 'shoulder', 'elbow'],
+    trackingJoints: ['hip', 'shoulder', 'elbow', 'wrist'],
     cvThresholds: { startBelow: 42, peakAbove: 72 },
     invertLogic: false,
     mode: 'rom_rep',
     view: 'front',
-    setupPrompt: 'Keep arm in frame',
-    requiredLandmarks: [11, 13, 23],
+    setupPrompt: 'Keep shoulders, elbows, wrists, and hips in frame',
+    requiredLandmarks: [11, 13, 15, 23],
     requiredLandmarkGroups: [
-      [11, 13],
-      [12, 14],
+      [11, 13, 15, 23],
+      [12, 14, 16, 24],
     ],
     sideSpecificRender: {
       left: {
@@ -156,13 +155,14 @@ export const VERIFIED_EXERCISES = [
     },
     inverted: false,
     thresholds: {
-      startBelow: 42,
-      peakAbove: 72,
-      returnBelow: 44,
+      startBelow: 48,
+      peakAbove: 68,
+      returnBelow: 48,
+      minSweepDeg: 18,
       holdMs: 0,
       consecutiveFrames: 2,
-      maxShoulderTiltNormalized: 0.11,
-      maxShoulderTiltRatio: 0.38,
+      maxShoulderTiltNormalized: 0.14,
+      maxShoulderTiltRatio: 0.42,
     },
   },
 
@@ -186,7 +186,7 @@ export const VERIFIED_EXERCISES = [
     target: 'Shoulder (11/12) -> Elbow (13/14) -> Wrist (15/16)',
     jointAngleSummary: 'Forearm Curl (>118° → <82° → >118°)',
     instructions:
-      'Keep your upper arm steady at your side. Perform controlled elbow flexion and extension (>118° extended to <82° flexed) within comfort range.',
+      'Keep upper arm steady; curl smoothly (<82°) and lower with control (>118°).',
     sets: 3,
     reps: 12,
     defaultSets: 3,
@@ -196,16 +196,16 @@ export const VERIFIED_EXERCISES = [
     thumbnail: 'https://img.youtube.com/vi/Hs6FQNoI2TM/hqdefault.jpg',
     duration: '1:45',
     completionCount: 0,
-    trackingJoints: ['shoulder', 'elbow', 'wrist'],
+    trackingJoints: ['shoulder', 'elbow', 'wrist', 'hip'],
     cvThresholds: { startAbove: 118, peakBelow: 82 },
     invertLogic: true,
     mode: 'rom_rep',
     view: 'front_or_side',
-    setupPrompt: 'Keep arm in frame',
-    requiredLandmarks: [12, 14, 16],
+    setupPrompt: 'Keep shoulders, elbows, wrists, and hips in frame',
+    requiredLandmarks: [12, 14, 16, 24],
     requiredLandmarkGroups: [
-      [11, 13, 15],
-      [12, 14, 16],
+      [11, 13, 15, 23],
+      [12, 14, 16, 24],
     ],
     sideSpecificRender: {
       left: {
@@ -224,12 +224,13 @@ export const VERIFIED_EXERCISES = [
     },
     inverted: true,
     thresholds: {
-      startAbove: 118,
-      peakBelow: 82,
-      returnAbove: 118,
+      startAbove: 112,
+      peakBelow: 88,
+      returnAbove: 112,
+      minSweepDeg: 20,
       holdMs: 0,
       consecutiveFrames: 2,
-      maxShoulderAbductionDeg: 95,
+      maxShoulderAbductionDeg: 75,
     },
   },
 
@@ -248,12 +249,12 @@ export const VERIFIED_EXERCISES = [
     legacyIds: ['seated_overhead_reach', 'ex-cv-003', 'seated-overhead-reach'],
     title: 'Seated Overhead Reach',
     clinicalMode: 'DYNAMIC_ROM',
-    movementCue: 'upward vertical arm extension <45° → >115°',
+    movementCue: 'upward vertical arm extension <42° → >125°',
     category: 'Shoulder Range of Motion',
     target: 'Hip (23/24) -> Shoulder (11/12) -> Wrist (15/16)',
-    jointAngleSummary: 'Vertical Arm Extension (<45° → >115° → <45°)',
+    jointAngleSummary: 'Vertical Arm Extension (<42° → >125° → <42°)',
     instructions:
-      'Start with your arm resting beside your torso (<45°). Reach smoothly upward until your arm elevates overhead (>115°), then lower.',
+      'Start with your arm resting beside your torso (<42°). Reach smoothly upward with a straight arm until your wrist elevates overhead (>125°), then lower.',
     sets: 3,
     reps: 10,
     defaultSets: 3,
@@ -264,7 +265,7 @@ export const VERIFIED_EXERCISES = [
     duration: '0:20',
     completionCount: 0,
     trackingJoints: ['hip', 'shoulder', 'wrist'],
-    cvThresholds: { startBelow: 45, peakAbove: 115 },
+    cvThresholds: { startBelow: 42, peakAbove: 125 },
     invertLogic: false,
     mode: 'rom_rep',
     view: 'front_or_side',
@@ -291,12 +292,14 @@ export const VERIFIED_EXERCISES = [
     },
     inverted: false,
     thresholds: {
-      startBelow: 45,
-      peakAbove: 115,
-      returnBelow: 45,
+      startBelow: 42,
+      peakAbove: 125,
+      returnBelow: 44,
+      minElbowExtDeg: 105,
+      minSweepDeg: 65,
       requireWristAboveShoulder: true,
       holdMs: 0,
-      consecutiveFrames: 2,
+      consecutiveFrames: 3,
     },
   },
 
@@ -339,7 +342,7 @@ export const VERIFIED_EXERCISES = [
     duration: '0:17',
     completionCount: 0,
     trackingJoints: ['hip', 'shoulder', 'elbow', 'wrist'],
-    cvThresholds: { startBelow: 42, peakAbove: 68 },
+    cvThresholds: { startBelow: 40, peakAbove: 72 },
     invertLogic: false,
     mode: 'rom_rep',
     view: 'front_or_side',
@@ -366,12 +369,13 @@ export const VERIFIED_EXERCISES = [
     },
     inverted: false,
     thresholds: {
-      startBelow: 42,
-      peakAbove: 68,
+      startBelow: 40,
+      peakAbove: 72,
       returnBelow: 42,
-      minStraightElbowDeg: 65,
+      minStraightElbowDeg: 85,
+      minSweepDeg: 34,
       holdMs: 0,
-      consecutiveFrames: 2,
+      consecutiveFrames: 3,
     },
   },
 
@@ -415,7 +419,7 @@ export const VERIFIED_EXERCISES = [
     duration: '1:30',
     completionCount: 0,
     trackingJoints: ['shoulder', 'elbow', 'wrist', 'hip'],
-    cvThresholds: { startBelow: 45, peakAbove: 75 },
+    cvThresholds: { startBelow: 42, peakAbove: 78 },
     invertLogic: false,
     mode: 'rom_rep',
     view: 'front',
@@ -425,7 +429,7 @@ export const VERIFIED_EXERCISES = [
     metricLabel: 'Bilateral Raise',
     metricTriplets: { left: [23, 11, 13], right: [24, 12, 14] },
     inverted: false,
-    thresholds: { startBelow: 45, peakAbove: 75, returnBelow: 45, holdMs: 0, consecutiveFrames: 2 },
+    thresholds: { startBelow: 42, peakAbove: 78, returnBelow: 42, minSweepDeg: 36, holdMs: 0, consecutiveFrames: 3 },
   },
 
   {
@@ -502,7 +506,7 @@ export const VERIFIED_EXERCISES = [
     duration: '1:30',
     completionCount: 0,
     trackingJoints: ['shoulder', 'elbow', 'wrist'],
-    cvThresholds: { startBelow: 110, peakAbove: 128 },
+    cvThresholds: { startBelow: 105, peakAbove: 134 },
     invertLogic: false,
     mode: 'rom_rep',
     view: 'front',
@@ -512,7 +516,7 @@ export const VERIFIED_EXERCISES = [
     metricLabel: 'Press Extension',
     metricTriplets: { left: [11, 13, 15], right: [12, 14, 16] },
     inverted: false,
-    thresholds: { startBelow: 110, peakAbove: 128, returnBelow: 110, holdMs: 0, consecutiveFrames: 2 },
+    thresholds: { startBelow: 105, peakAbove: 134, returnBelow: 105, minSweepDeg: 32, holdMs: 0, consecutiveFrames: 3 },
   },
 
   {
@@ -863,7 +867,6 @@ export const REMOVED_EXERCISE_IDENTIFIERS = new Set([
   'ex-cv-007',
   'quad-sets',
   'straight-leg-raises',
-  'shoulder-wall-crawls',
 ]);
 
 /**
@@ -910,7 +913,6 @@ export function resolveVerifiedExercise(exerciseOrTitle) {
     lowerTitle.includes('quad set') ||
     lowerTitle.includes('straight leg') ||
     lowerTitle.includes('slr') ||
-    lowerTitle.includes('wall crawl') ||
     lowerTitle.includes('heel slide') ||
     lowerTitle.includes('ankle pump') ||
     lowerTitle.includes('edema drainage')
@@ -988,7 +990,7 @@ export function inferBestDetectorKeyFromTitle(rawTitle = '') {
   if (t.includes('overhead reach')) {
     return 'overhead_reach';
   }
-  if (t.includes('shoulder flexion') || t.includes('forward raise') || t.includes('anterior raise') || t.includes('front raise')) {
+  if (t.includes('wall crawl') || t.includes('shoulder flexion') || t.includes('forward raise') || t.includes('anterior raise') || t.includes('front raise')) {
     return 'shoulder_flexion';
   }
   if (t.includes('abduction') || t.includes('scaption') || t.includes('lateral raise') || t.includes('shoulder')) {

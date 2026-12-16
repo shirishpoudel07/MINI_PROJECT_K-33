@@ -134,7 +134,7 @@ export function severityTierFromStats(avgSeverity, hasRecentHighPriority) {
 
 export function isHighPriorityPainLog(log) {
   if (!log) return false;
-  return log.sensation === 'Sharp' || Number(log.severity) >= 7;
+  return Number(log.severity) >= 7;
 }
 
 export function normalizePatientId(rawId) {
@@ -170,6 +170,22 @@ export function filterPainLogsByTimeframe(logs = [], timeframe = '7d', reference
 
 export function evaluatePainRedFlags(logs = [], referenceDate = new Date()) {
   const list = Array.isArray(logs) ? logs : [];
+  const normalizedSorted = list
+    .map((l) => normalizePainLogEntry(l))
+    .filter(Boolean)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const newestLog = normalizedSorted[0] || null;
+  if (!newestLog || Number(newestLog.severity) < 7) {
+    return {
+      isRedFlag: false,
+      highPriorityCount48h: 0,
+      sharpSevereCount48h: 0,
+      repeatedSevereZones7d: [],
+      reasons: [],
+    };
+  }
+
   const refMs = referenceDate.getTime();
   const cutoff48h = refMs - 48 * 60 * 60 * 1000;
   const cutoff7d = refMs - 7 * 24 * 60 * 60 * 1000;
@@ -177,8 +193,7 @@ export function evaluatePainRedFlags(logs = [], referenceDate = new Date()) {
   const highPriority48h = [];
   const severe7dByZone = new Map();
 
-  for (const log of list) {
-    if (!log) continue;
+  for (const log of normalizedSorted) {
     const resolvedZone = resolveZoneId(log.zoneId || log.region || log.bodyPart);
     if (!resolvedZone) continue;
 
@@ -186,7 +201,7 @@ export function evaluatePainRedFlags(logs = [], referenceDate = new Date()) {
     if (!Number.isFinite(t)) continue;
 
     const sev = Number(log.severity);
-    if (t >= cutoff48h && (log.sensation === 'Sharp' || sev >= 7)) {
+    if (t >= cutoff48h && sev >= 7) {
       highPriority48h.push({ ...log, zoneId: resolvedZone });
     }
     if (t >= cutoff7d && sev >= 7) {
@@ -204,9 +219,7 @@ export function evaluatePainRedFlags(logs = [], referenceDate = new Date()) {
 
   const reasons = [];
   if (highPriority48h.length > 0) {
-    const latest = [...highPriority48h].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    )[0];
+    const latest = highPriority48h[0];
     reasons.push(
       `${latest.sensation} (${latest.severity}/10) pain logged at ${UPPER_BODY_ZONE_MAP[latest.zoneId]?.label || latest.zoneId} within the last 48 hours`
     );
@@ -292,7 +305,7 @@ export function aggregatePainByZone(filteredLogs = [], allLogsForRedFlag = filte
       return (
         Number.isFinite(t) &&
         t >= cutoff48h &&
-        (l.sensation === 'Sharp' || Number(l.severity) >= 7)
+        Number(l.severity) >= 7
       );
     });
 
@@ -537,10 +550,7 @@ export function parsePainNotification(notification) {
     UPPER_BODY_ZONE_MAP[zoneId]?.label ||
     'Upper Body';
 
-  const highPriority =
-    notification.highPriority !== undefined
-      ? Boolean(notification.highPriority)
-      : sensation === 'Sharp' || Number(severity || 0) >= 7;
+  const highPriority = Number(severity || 0) >= 7;
 
   return {
     isPainNotification: true,
@@ -623,7 +633,7 @@ export function buildPainTrendSeries(logs = [], targetZoneId = null) {
 
 /**
  * Derives whether a patient's planned exercises must be paused due to a recent
- * high/severe pain report (`severity >= 7` OR `sensation === 'Sharp'`), and
+ * high/severe pain report (`severity >= 7`), and
  * automatically clears once the assigned clinician allocates/updates a lighter
  * exercise, sends a care plan update notification, or marks the pain alert reviewed.
  */
@@ -638,8 +648,8 @@ export function evaluateHighPainSafetyLock({
     .filter(Boolean)
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  const latestHighPain = normalized.find((l) => isHighPriorityPainLog(l)) || null;
-  if (!latestHighPain) {
+  const newestLog = normalized[0] || null;
+  if (!newestLog || !isHighPriorityPainLog(newestLog)) {
     return {
       isPaused: false,
       latestHighPain: null,
@@ -647,6 +657,7 @@ export function evaluateHighPainSafetyLock({
       pauseSince: null,
     };
   }
+  const latestHighPain = newestLog;
 
   const painMs = new Date(latestHighPain.createdAt).getTime();
   if (!Number.isFinite(painMs)) {

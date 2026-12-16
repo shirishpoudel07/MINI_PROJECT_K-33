@@ -32,15 +32,22 @@ export const getNotifications = async (req, res) => {
     if (unreadOnly === 'true') where.isUnread = true;
     if (type) where.type = String(type);
     if (audience === 'doctor') {
-      where.type = { notIn: ['plan_updated', 'plan'] };
+      where.type = { in: ['pain', 'alert'] };
     }
 
     const notifications = await prisma.notification.findMany({
       where,
       orderBy: { createdAt: 'desc' }
     });
-    const cleaned = notifications.filter((n) => !isGymOrLegacyMedia(n));
-    res.json(cleaned.map(formatNotificationResponse));
+    const cleaned = notifications
+      .filter((n) => !isGymOrLegacyMedia(n))
+      .map(formatNotificationResponse)
+      .filter((n) =>
+        audience === 'doctor'
+          ? Boolean(n.isPainNotification && Number(n.severity || 0) >= 7)
+          : true
+      );
+    res.json(cleaned);
   } catch (error) {
     if (isDbConnectionError(error)) {
       const { patientId, unreadOnly, audience, type } = req.query;
@@ -49,8 +56,13 @@ export const getNotifications = async (req, res) => {
       if (patientId) list = list.filter((n) => n.patientId === String(patientId));
       if (unreadOnly === 'true') list = list.filter((n) => n.isUnread);
       if (type) list = list.filter((n) => n.type === String(type));
-      if (audience === 'doctor') list = list.filter((n) => !['plan_updated', 'plan'].includes(n.type));
-      return res.json(list.map(formatNotificationResponse));
+      let formatted = list.map(formatNotificationResponse);
+      if (audience === 'doctor') {
+        formatted = formatted.filter((n) =>
+          Boolean(n.isPainNotification && Number(n.severity || 0) >= 7)
+        );
+      }
+      return res.json(formatted);
     }
     console.error('Error fetching notifications:', error);
     res.status(500).json({ error: 'Failed to fetch notifications' });

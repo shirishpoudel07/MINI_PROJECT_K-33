@@ -35,6 +35,8 @@ import {
   saveStoredDoctorNotifications,
   parsePainNotification,
   normalizePatientId,
+  evaluateHighPainSafetyLock,
+  getStoredPainLogs,
 } from '../utils/painAnalytics';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 
@@ -59,14 +61,27 @@ export default function TopNav({
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isDoctorMenuOpen, setIsDoctorMenuOpen] = useState(false);
 
-  // Notifications State (strictly real backend notifications + local pain check-in store)
-  const [notifications, setNotifications] = useState(() =>
-    authRole === 'doctor' ? getStoredDoctorNotifications() : []
-  );
+  // Notifications State (strictly real extreme high-pain >= 7 backend notifications only)
+  const [notifications, setNotifications] = useState(() => {
+    if (authRole !== 'doctor') return [];
+    const cleaned = getStoredDoctorNotifications().filter((item) => {
+      if (!item?.id || item.type === 'plan_updated' || item.type === 'plan' || item.type === 'message' || item.type === 'exercise') {
+        return false;
+      }
+      const pm = parsePainNotification(item);
+      return pm.isPainNotification && Number(pm.severity || 0) >= 7;
+    });
+    saveStoredDoctorNotifications(cleaned);
+    return cleaned;
+  });
   const [notificationFilter, setNotificationFilter] = useState('all'); // 'all' | 'unread' | 'alert'
   const [inspectedPainNotification, setInspectedPainNotification] = useState(null);
   const [livePainPopup, setLivePainPopup] = useState(null);
   const autoShownPainPopupRef = useRef(false);
+  const patientsRef = useRef(patients);
+  useEffect(() => {
+    patientsRef.current = patients;
+  }, [patients]);
 
   const notificationsRef = useRef(null);
   const searchRef = useRef(null);
@@ -120,9 +135,27 @@ export default function TopNav({
         const byId = new Map();
         for (const item of [...data, ...storedLocal]) {
           if (!item?.id) continue;
-          const prevReviewed = reviewedMap.get(item.id) || Boolean(item.isReviewed);
+          const pm = parsePainNotification(item);
+          if (!pm.isPainNotification || Number(pm.severity || 0) < 7) {
+            continue;
+          }
+          const targetPat = item.patientId
+            ? patientsRef.current.find((p) => normalizePatientId(p?.id) === normalizePatientId(item.patientId))
+            : null;
+          let resolvedUnread = Boolean(item.isUnread);
+          if (targetPat) {
+            const painLock = evaluateHighPainSafetyLock({
+              painLogs: getStoredPainLogs(targetPat.id, Array.isArray(targetPat.painLogs) ? targetPat.painLogs : []),
+              activeVideos: targetPat.activeVideos ?? [],
+              notifications: targetPat.notifications ?? [],
+            });
+            if (!painLock.isPaused) {
+              resolvedUnread = false;
+            }
+          }
+          const prevReviewed = reviewedMap.get(item.id) || Boolean(item.isReviewed) || !resolvedUnread;
           if (!byId.has(item.id)) {
-            byId.set(item.id, { ...item, isReviewed: prevReviewed });
+            byId.set(item.id, { ...item, isUnread: resolvedUnread, isReviewed: prevReviewed });
           }
         }
         const merged = Array.from(byId.values()).sort(
@@ -135,7 +168,13 @@ export default function TopNav({
           const urgentPain = merged.find((n) => {
             if (!n?.isUnread) return false;
             const pm = parsePainNotification(n);
-            return pm.isPainNotification && (pm.highPriority || pm.severity >= 7);
+            if (!pm.isPainNotification || Number(pm.severity) < 7) return false;
+            const targetPat = n.patientId ? patientsRef.current.find((p) => p?.id === n.patientId) : null;
+            if (targetPat) {
+              const patLogs = Array.isArray(targetPat.painLogs) ? targetPat.painLogs : [];
+              if (patLogs.length > 0 && Number(patLogs[0]?.severity || 0) < 7) return false;
+            }
+            return true;
           });
           if (urgentPain) {
             autoShownPainPopupRef.current = true;
@@ -153,14 +192,20 @@ export default function TopNav({
     const socket = getSocket();
 
     const handleNewNotification = (newNotif) => {
-      if (!newNotif?.id || newNotif.type === 'plan_updated' || newNotif.type === 'plan') return;
+      if (!newNotif?.id || newNotif.type === 'plan_updated' || newNotif.type === 'plan' || newNotif.type === 'message' || newNotif.type === 'exercise') return;
+      const painMeta = parsePainNotification(newNotif);
+      const isExtremePainAlert =
+        painMeta.isPainNotification &&
+        Number(painMeta.severity) >= 7;
+      if (!isExtremePainAlert) {
+        return;
+      }
       setNotifications(prev => {
         const next = [newNotif, ...prev.filter(n => n.id !== newNotif.id)];
         saveStoredDoctorNotifications(next);
         return next;
       });
-      const painMeta = parsePainNotification(newNotif);
-      if (painMeta.isPainNotification) {
+      if (isExtremePainAlert) {
         setLivePainPopup({ ...newNotif, ...painMeta });
       }
     };
@@ -172,6 +217,22 @@ export default function TopNav({
         saveStoredDoctorNotifications(next);
         return next;
       });
+      setLivePainPopup(curr => (curr?.id === readNotif.id ? null : curr));
+    };
+
+    const handleClearPatientPainAlerts = (payload) => {
+      const pid = payload?.patientId;
+      if (!pid) return;
+      setNotifications(prev => {
+        const next = prev.map(n =>
+          n.patientId === pid && (n.type === 'pain' || n.type === 'alert')
+            ? { ...n, isUnread: false, isRead: true }
+            : n
+        );
+        saveStoredDoctorNotifications(next);
+        return next;
+      });
+      setLivePainPopup(curr => (curr?.patientId === pid ? null : curr));
     };
 
     const handleLocalPainEvent = (evt) => {
@@ -184,12 +245,16 @@ export default function TopNav({
     if (socket) {
       socket.on('new_notification', handleNewNotification);
       socket.on('notification_read', handleNotificationRead);
+      socket.on('pain_lock_cleared', handleClearPatientPainAlerts);
+      socket.on('video_assigned', handleClearPatientPainAlerts);
     }
     window.addEventListener(PAIN_NOTIFICATION_EVENT, handleLocalPainEvent);
     return () => {
       if (socket) {
         socket.off('new_notification', handleNewNotification);
         socket.off('notification_read', handleNotificationRead);
+        socket.off('pain_lock_cleared', handleClearPatientPainAlerts);
+        socket.off('video_assigned', handleClearPatientPainAlerts);
       }
       window.removeEventListener(PAIN_NOTIFICATION_EVENT, handleLocalPainEvent);
     };
@@ -217,12 +282,28 @@ export default function TopNav({
       .filter((p) => p && (!currentDoctor || isPatientAssignedToDoctor(p, currentDoctor)))
       .map((p) => normalizePatientId(p.id))
   );
-  const scopedNotifications =
+  const patientsById = new Map(
+    (Array.isArray(patients) ? patients : [])
+      .filter(Boolean)
+      .map((p) => [normalizePatientId(p.id), p])
+  );
+  const scopedNotifications = (
     authRole === 'doctor' && currentDoctor && patients.length > 0
       ? notifications.filter(
           (n) => !n?.patientId || assignedPatientIds.has(normalizePatientId(n.patientId))
         )
-      : notifications;
+      : notifications
+  ).map((n) => {
+    if (!n?.isUnread || !n?.patientId) return n;
+    const pat = patientsById.get(normalizePatientId(n.patientId));
+    if (!pat) return n;
+    const lock = evaluateHighPainSafetyLock({
+      painLogs: getStoredPainLogs(pat.id, Array.isArray(pat.painLogs) ? pat.painLogs : []),
+      activeVideos: pat.activeVideos ?? [],
+      notifications: pat.notifications ?? [],
+    });
+    return lock.isPaused ? n : { ...n, isUnread: false, isReviewed: true };
+  });
 
   const unreadCount = scopedNotifications.filter(n => n.isUnread).length;
 

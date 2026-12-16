@@ -26,10 +26,22 @@ import {
   Eye,
   UserCheck,
   AlertCircle,
-  Loader2
+  Loader2,
+  LayoutGrid,
+  List,
+  Clock,
+  Sliders,
+  Upload,
+  Download
 } from 'lucide-react';
-import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises, getExerciseDedupKey } from '../data/mockData';
+import { availableVideos, resolveYouTubeEmbedUrl, normalizeAssignedExercises, getExerciseDedupKey, sanitizeClinicalNote } from '../data/mockData';
 import { VERIFIED_DETECTOR_PROFILES, resolveVerifiedExercise, resolveClinicalThumbnail, isGymOrLegacyVideo } from '../data/verifiedExercises';
+import {
+  resolveUpperBodyExerciseConfig,
+  saveCalibratedBenchmark,
+  exportCalibrationProfileJson,
+} from '../config/upperBodyRehabConfig';
+import { calibrateFromReferenceVideo } from '../utils/referenceVideoCalibrator';
 import { ensureVerifiedVideoLibrary, filterVideosForDoctor } from '../utils/adminStore';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 import { searchClinicalYouTubeVideos, hasConfiguredYouTubeApiKey, inferTargetJointFromExercise } from '../utils/youtubeSearch';
@@ -65,7 +77,12 @@ export default function VideoAssignment({
   const [activeSubView, setActiveSubView] = useState('routine'); // 'routine' | 'catalog' | 'youtube'
   const [catalogCategory, setCatalogCategory] = useState('All');
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogViewMode, setCatalogViewMode] = useState('grid'); // 'grid' | 'list'
   const [previewModalVideo, setPreviewModalVideo] = useState(null);
+  const [isCalibratingVideo, setIsCalibratingVideo] = useState(false);
+  const [calibProgress, setCalibProgress] = useState(0);
+  const [calibResult, setCalibResult] = useState(null);
+  const [calibError, setCalibError] = useState('');
 
   // Direct Clinical YouTube SearchState (Doctor Portal)
   const [ytQuery, setYtQuery] = useState('');
@@ -206,6 +223,7 @@ export default function VideoAssignment({
     setSelectedActiveId(videoId);
     setIsPlaying(true);
     try { sounds.playSend(); } catch {}
+    heroTheaterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   // Reorder exercises: Move earlier or later in routine sequence
@@ -241,21 +259,34 @@ export default function VideoAssignment({
 
   // Open dosage editor for existing routine
   const handleStartEdit = (video) => {
+    const verified = resolveVerifiedExercise(video);
     setEditingVideo(video);
     setCustomSets(video.sets || 3);
     setCustomReps(video.reps || 10);
-    setCustomNotes(video.notes || video.instructions || '');
+    setCustomNotes(
+      sanitizeClinicalNote(
+        video.notes,
+        video.instructions || verified?.instructions || 'Keep upper arm steady; move smoothly and with control.'
+      )
+    );
   };
 
   const handleSaveEdit = () => {
     if (!editingVideo) return;
+    const verified = resolveVerifiedExercise(editingVideo);
+    const sanitized = sanitizeClinicalNote(
+      customNotes,
+      sanitizeClinicalNote(editingVideo.notes, verified?.instructions || 'Keep upper arm steady; move smoothly and with control.')
+    );
     const newVideos = activeVideos.map(v => {
       if (v.id === editingVideo.id) {
         return {
           ...v,
           sets: Number(customSets) || 3,
           reps: Number(customReps) || 10,
-          notes: customNotes.trim() || v.notes
+          notes: sanitized,
+          instructions: sanitized,
+          guidedMode: v.guidedMode || v.detectorKey || verified?.detectorKey || verified?.id,
         };
       }
       return v;
@@ -302,7 +333,66 @@ export default function VideoAssignment({
 
   const handleOpenPreviewModal = (video) => {
     if (!video) return;
+    setCalibResult(null);
+    setCalibError('');
+    setCalibProgress(0);
     setPreviewModalVideo(video);
+  };
+
+  const handleRunVideoCalibration = async (fileOrUrl) => {
+    if (!previewModalVideo) return;
+    let objectUrl = null;
+    let videoSource = '';
+    if (fileOrUrl instanceof File) {
+      objectUrl = URL.createObjectURL(fileOrUrl);
+      videoSource = objectUrl;
+    } else if (typeof fileOrUrl === 'string' && fileOrUrl.trim()) {
+      videoSource = fileOrUrl.trim();
+    }
+    if (!videoSource) return;
+
+    setIsCalibratingVideo(true);
+    setCalibError('');
+    setCalibProgress(0);
+    setCalibResult(null);
+    try {
+      const result = await calibrateFromReferenceVideo({
+        videoSource,
+        exerciseOrConfig: previewModalVideo,
+        onProgress: setCalibProgress,
+      });
+      setCalibResult(result);
+    } catch (err) {
+      setCalibError(err?.message || 'Unable to calibrate angles from video.');
+    } finally {
+      setIsCalibratingVideo(false);
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+  };
+
+  const handleApplyCalibratedThresholds = () => {
+    if (!calibResult) return;
+    saveCalibratedBenchmark(calibResult.exerciseId, {
+      targetMinDeg: calibResult.targetMinDeg,
+      targetMaxDeg: calibResult.targetMaxDeg,
+      repStartDeg: calibResult.repStartDeg,
+      repPeakDeg: calibResult.repPeakDeg,
+    });
+    showToast(
+      `Saved calibrated ROM (${calibResult.targetMinDeg}°–${calibResult.targetMaxDeg}°) for ${calibResult.exerciseName}`
+    );
+  };
+
+  const handleQuickUpdateAllocatedStep = (videoId, patch) => {
+    const newVideos = activeVideos.map((v) =>
+      v.id === videoId ? { ...v, ...patch } : v
+    );
+    if (onUpdatePatient) {
+      onUpdatePatient({ ...patient, activeVideos: newVideos });
+    }
+    syncPatientExercises(patient.id, newVideos).catch(() => {});
   };
 
   // Open Allocate modal from YouTube search card, library card, or preview modal
@@ -449,6 +539,7 @@ export default function VideoAssignment({
     const chatTitle = activeVideos.length === 1 ? firstVideo.title : `${activeVideos.length}-Exercise Care Plan`;
 
     setNotifyStatus('sending');
+    const sentAtIso = new Date().toISOString();
     let notifDelivered = false;
     try {
       const savedNotif = await createNotification({
@@ -458,7 +549,7 @@ export default function VideoAssignment({
         message: notificationMessage,
         type: 'plan_updated',
         isRead: false,
-        createdAt: new Date().toISOString(),
+        createdAt: sentAtIso,
       });
 
       if (onUpdatePatient && savedNotif?.id) {
@@ -474,6 +565,26 @@ export default function VideoAssignment({
       }
       notifDelivered = true;
     } catch {
+      if (onUpdatePatient) {
+        const fallbackNotif = {
+          id: `n_local_${Date.now()}`,
+          patientId: patient.id,
+          patientName: patient.name,
+          doctorName: doctorDisplayName,
+          message: notificationMessage,
+          type: 'plan_updated',
+          isUnread: true,
+          isRead: false,
+          createdAt: sentAtIso,
+        };
+        onUpdatePatient((prev) => {
+          if (!prev || prev.id !== patient.id) return prev;
+          return {
+            ...prev,
+            notifications: [fallbackNotif, ...(prev.notifications || [])],
+          };
+        });
+      }
       // Continue so chat message is still posted locally/remotely
     }
 
@@ -519,24 +630,56 @@ export default function VideoAssignment({
     }
   };
 
-  // Video catalog categories dynamically derived from active Hospital Video Library
+  // Clinical allocation filter chips
   const categories = useMemo(() => {
-    const cats = new Set(['All']);
-    libraryVideos.forEach(v => {
-      if (v.category) cats.add(v.category);
-    });
-    return Array.from(cats);
-  }, [libraryVideos]);
+    return ['All', 'Core', 'Approved', 'Shoulder', 'Elbow', 'Mobility', 'Strength'];
+  }, []);
 
   const filteredCatalogVideos = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
     return libraryVideos.filter(v => {
-      const matchCat = catalogCategory === 'All' || v.category === catalogCategory;
-      const matchSearch = !catalogSearch.trim() || 
-        (v.title || '').toLowerCase().includes(catalogSearch.toLowerCase()) ||
-        (v.category || '').toLowerCase().includes(catalogSearch.toLowerCase());
+      let matchCat = true;
+      if (catalogCategory === 'Core') {
+        matchCat = Boolean(v.isCoreDefault || v.isProtectedDefault);
+      } else if (catalogCategory === 'Approved') {
+        matchCat = !v.isCoreDefault && !v.isProtectedDefault;
+      } else if (catalogCategory !== 'All') {
+        const haystack = [v.category, v.title, v.targetMuscles, v.joint, v.detectorKey]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (catalogCategory === 'Mobility') {
+          matchCat = haystack.includes('mobility') || haystack.includes('rom') || haystack.includes('reach') || haystack.includes('stretch');
+        } else if (catalogCategory === 'Strength') {
+          matchCat = haystack.includes('strength') || haystack.includes('resistance') || haystack.includes('press') || haystack.includes('isometric');
+        } else {
+          matchCat = haystack.includes(catalogCategory.toLowerCase());
+        }
+      }
+
+      const matchSearch = !q ||
+        (v.title || '').toLowerCase().includes(q) ||
+        (v.category || '').toLowerCase().includes(q) ||
+        (v.targetMuscles || '').toLowerCase().includes(q);
       return matchCat && matchSearch;
     });
   }, [libraryVideos, catalogCategory, catalogSearch]);
+
+  const catalogDisplayItems = useMemo(() => {
+    const activeByKey = new Map(activeVideos.map((v) => [getExerciseDedupKey(v), v]));
+    return filteredCatalogVideos.map((video) => {
+      const prescribedMatch = activeByKey.get(getExerciseDedupKey(video)) || null;
+      const isCore = Boolean(video.isCoreDefault || video.isProtectedDefault);
+      return {
+        video,
+        prescribedMatch,
+        isAlreadyPrescribed: Boolean(prescribedMatch),
+        isCore,
+        tierLabel: isCore ? 'Core' : 'Approved',
+        thumbnailUrl: resolveClinicalThumbnail(video, libraryVideos),
+      };
+    });
+  }, [filteredCatalogVideos, activeVideos, libraryVideos]);
 
   const toggleSpeed = () => {
     const next = playbackSpeed === 1 ? 0.75 : playbackSpeed === 0.75 ? 0.5 : 1;
@@ -660,7 +803,7 @@ export default function VideoAssignment({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition-all cursor-pointer"
                 >
                   <Plus size={14} />
-                  <span>Browse Clinical Queue</span>
+                  <span>Open Exercise Library</span>
                 </button>
                 <button
                   type="button"
@@ -839,10 +982,22 @@ export default function VideoAssignment({
                 </button>
               </div>
 
-              {/* Title & Target */}
-              <div className="mb-3">
-                <h4 className="text-sm font-bold text-gray-900">{currentVideo?.title}</h4>
-                <p className="text-xs text-blue-700 font-semibold mt-0.5">{patient.condition}</p>
+              {/* Title, Guided Mode & Target */}
+              <div className="mb-3 space-y-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h4 className="text-sm font-bold text-gray-900">{currentVideo?.title}</h4>
+                  {(currentVideo?.guidedMode || currentVideo?.detectorKey || currentVideo?.trackingMode) && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                      Guided: {currentVideo.guidedMode || currentVideo.detectorKey || currentVideo.trackingMode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-blue-700 font-semibold">{patient.condition}</p>
+                {(currentVideo?.jointAngleSummary || resolveVerifiedExercise(currentVideo)?.jointAngleSummary) && (
+                  <p className="text-[11px] text-sky-700 font-semibold">
+                    Target Cycle: {currentVideo?.jointAngleSummary || resolveVerifiedExercise(currentVideo)?.jointAngleSummary}
+                  </p>
+                )}
               </div>
 
               {/* Dosage Metrics Grid */}
@@ -865,7 +1020,12 @@ export default function VideoAssignment({
                   Physician Form Instructions
                 </span>
                 <p className="text-xs text-slate-700 font-medium leading-relaxed italic">
-                  "{currentVideo?.notes || 'Perform controlled repetitions within comfort range. Maintain steady breathing.'}"
+                  &ldquo;{sanitizeClinicalNote(
+                    currentVideo?.notes,
+                    currentVideo?.instructions ||
+                      resolveVerifiedExercise(currentVideo)?.instructions ||
+                      'Keep upper arm steady; perform controlled repetitions within comfort range.'
+                  )}&rdquo;
                 </p>
               </div>
             </div>
@@ -940,7 +1100,7 @@ export default function VideoAssignment({
                 }`}
               >
                 <Dumbbell size={13} />
-                <span>Clinical Queue ({libraryVideos.length})</span>
+                <span>Exercise Library ({libraryVideos.length})</span>
               </button>
 
               <button
@@ -995,59 +1155,70 @@ export default function VideoAssignment({
                 </div>
               ) : (
                 <>
-                  <div className={`grid grid-cols-1 ${isExpanded ? 'lg:grid-cols-2' : 'grid-cols-1'} gap-5`}>
+                  <div className={`grid grid-cols-1 ${isExpanded ? 'lg:grid-cols-2' : 'grid-cols-1'} gap-4`}>
                     {activeVideos.map((video, idx) => {
                       const isSelected = video.id === activeVideoId;
+                      const verifiedMeta = resolveVerifiedExercise(video);
+                      const guidedKey = video.guidedMode || video.detectorKey || video.trackingMode || video.trackingPreset || verifiedMeta?.detectorKey || '';
+                      const cleanNote = sanitizeClinicalNote(
+                        video.notes,
+                        video.instructions || verifiedMeta?.instructions || 'Keep upper arm steady; move smoothly and with control.'
+                      );
+                      const angleCycleText = video.jointAngleSummary || verifiedMeta?.jointAngleSummary;
+
                       return (
                         <div
                           key={`routine-card-${video.id}-${idx}`}
-                          className={`p-3 rounded-xl border transition-all flex items-start gap-3 bg-white shadow-2xs min-w-0 ${
-                            isSelected ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/20' : 'border-gray-200 hover:border-blue-300 hover:shadow-xs'
+                          onClick={() => handleSelectStep(video.id)}
+                          className={`p-3 rounded-xl border transition-all flex items-start gap-3 bg-white shadow-2xs min-w-0 cursor-pointer ${
+                            isSelected ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/25' : 'border-gray-200 hover:border-blue-300 hover:shadow-xs'
                           }`}
                         >
                           {/* Step Pill & Thumbnail */}
-                          <div 
-                            onClick={() => handleSelectStep(video.id)}
-                            className="relative w-24 sm:w-28 h-20 rounded-lg overflow-hidden shrink-0 bg-slate-900 cursor-pointer group shadow-inner"
+                          <div
+                            className="relative w-24 sm:w-28 h-20 rounded-lg overflow-hidden shrink-0 bg-slate-900 group shadow-inner border border-slate-200/80"
                           >
                             <img
                               src={resolveClinicalThumbnail(video, libraryVideos)}
                               alt={video.title}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
-                            <div className="absolute top-1 left-1 bg-black/80 text-white w-4 h-4 rounded text-[9px] font-black flex items-center justify-center z-10 shadow">
-                              {idx + 1}
+                            <div className="absolute top-1 left-1 bg-slate-900/90 text-white px-1.5 py-0.5 rounded text-[9px] font-black tracking-wide z-10 shadow">
+                              STEP {idx + 1}
                             </div>
                             <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-20">
                               <PlayCircle size={22} className="text-white drop-shadow" />
                             </div>
-                            <div className="absolute bottom-1 right-1 bg-black/80 text-white text-[9px] px-1 py-0.2 rounded font-mono font-semibold">
-                              {video.duration || '2:00'}
+                            <div className="absolute bottom-1 right-1 bg-black/85 text-white text-[9px] px-1.5 py-0.5 rounded font-mono font-bold tabular-nums">
+                              {video.duration || verifiedMeta?.duration || '2:00'}
                             </div>
                           </div>
 
                           {/* Exercise Details */}
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <span className="text-[10px] font-black text-blue-600 uppercase tracking-wider block">
-                                  Step {idx + 1}
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <div className="min-w-0 flex-1">
+                                <span className="inline-block px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[9.5px] font-black uppercase tracking-wider mb-0.5">
+                                  STEP {idx + 1}
                                 </span>
-                                <h4 
-                                  onClick={() => handleSelectStep(video.id)}
-                                  className="text-xs font-bold text-slate-900 hover:text-blue-600 transition-colors truncate cursor-pointer"
+                                <h4
+                                  className="text-xs font-extrabold text-slate-900 hover:text-blue-600 transition-colors truncate"
+                                  title={video.title}
                                 >
                                   {video.title}
                                 </h4>
                               </div>
 
                               {/* Reorder Buttons */}
-                              <div className="flex items-center space-x-1 shrink-0">
+                              <div
+                                className="flex items-center space-x-1 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
                                   onClick={() => handleMoveStep(idx, 'up')}
                                   disabled={idx === 0}
-                                  className={`w-6 h-6 rounded flex items-center justify-center border ${
+                                  className={`w-6 h-6 rounded flex items-center justify-center border text-[10px] font-bold ${
                                     idx === 0 ? 'text-slate-300 border-slate-100 cursor-not-allowed' : 'text-slate-600 hover:text-blue-600 border-gray-200 hover:bg-slate-100 cursor-pointer'
                                   }`}
                                   title="Move Earlier"
@@ -1058,7 +1229,7 @@ export default function VideoAssignment({
                                   type="button"
                                   onClick={() => handleMoveStep(idx, 'down')}
                                   disabled={idx === activeVideos.length - 1}
-                                  className={`w-6 h-6 rounded flex items-center justify-center border ${
+                                  className={`w-6 h-6 rounded flex items-center justify-center border text-[10px] font-bold ${
                                     idx === activeVideos.length - 1 ? 'text-slate-300 border-slate-100 cursor-not-allowed' : 'text-slate-600 hover:text-blue-600 border-gray-200 hover:bg-slate-100 cursor-pointer'
                                   }`}
                                   title="Move Later"
@@ -1069,31 +1240,35 @@ export default function VideoAssignment({
                             </div>
 
                             <div className="flex items-center flex-wrap gap-1.5 mt-1.5">
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap">
                                 {video.sets || 3} Sets × {video.reps || 10} Reps
                               </span>
-                              {(video.detectorKey || video.trackingMode || video.trackingPreset) && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1">
+                              {guidedKey && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1 whitespace-nowrap">
                                   <CheckCircle2 size={10} />
-                                  <span>Guided ({video.detectorKey || video.trackingMode || video.trackingPreset})</span>
+                                  <span>Guided ({guidedKey})</span>
                                 </span>
                               )}
                             </div>
-                            {(video.jointAngleSummary || resolveVerifiedExercise(video)?.jointAngleSummary) && (
-                              <p className="text-[10px] text-sky-700 font-semibold mt-1 line-clamp-1">
-                                Joint Angle: {video.jointAngleSummary || resolveVerifiedExercise(video)?.jointAngleSummary}
+
+                            {angleCycleText && (
+                              <p className="text-[10px] text-sky-700 font-semibold mt-1 truncate" title={angleCycleText}>
+                                {angleCycleText}
                               </p>
                             )}
 
-                            <p className="text-[11px] text-slate-500 mt-1 line-clamp-1 italic">
-                              "{video.notes || 'Steady controlled movement.'}"
+                            <p className="text-[11px] text-slate-600 mt-1 line-clamp-1 italic" title={cleanNote}>
+                              &ldquo;{cleanNote}&rdquo;
                             </p>
 
-                            <div className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-gray-100 text-xs gap-2">
+                            <div
+                              className="flex items-center justify-between pt-1.5 mt-1.5 border-t border-gray-100 text-xs gap-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
                                 onClick={() => handleStartEdit(video)}
-                                className="text-[11px] font-bold text-slate-600 hover:text-blue-600 cursor-pointer"
+                                className="text-[11px] font-bold text-slate-600 hover:text-blue-600 cursor-pointer whitespace-nowrap"
                               >
                                 Edit Dosage
                               </button>
@@ -1101,7 +1276,7 @@ export default function VideoAssignment({
                               <button
                                 type="button"
                                 onClick={() => handleRemoveStep(video.id, video.title)}
-                                className="text-[11px] font-bold text-rose-500 hover:text-rose-700 flex items-center gap-1 cursor-pointer"
+                                className="text-[11px] font-bold text-rose-500 hover:text-rose-700 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
                                 <Trash2 size={11} />
                                 <span>Remove</span>
@@ -1138,20 +1313,89 @@ export default function VideoAssignment({
             </div>
           )}
 
-          {/* VIEW 2: CLINICAL QUEUE (COMPACT FILTER + CARDS IMMEDIATELY VISIBLE) */}
+          {/* VIEW 2: HIGH-DENSITY CLINICAL EXERCISE LIBRARY & QUICK ALLOCATION */}
           {activeSubView === 'catalog' && (
-            <div className="p-4 sm:p-5 space-y-4">
-              {/* Compact 1-Row Category Pills & Search */}
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-2 border-b border-slate-100">
-                <div className="flex items-center flex-wrap gap-1.5">
+            <div className="p-3 sm:p-4 bg-slate-50/90 space-y-3">
+              {/* Top Clinical Header Bar */}
+              <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-slate-900 tracking-tight truncate">
+                      Exercise Library &bull; Clinical Allocation
+                    </h3>
+                    <p className="text-[11px] font-medium text-slate-500">
+                      {libraryVideos.length} available &bull; Quick prescription mode
+                    </p>
+                  </div>
+
+                  {/* Top-Right Controls: Search + View Segmented Toggle + Allocated Counter */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="relative w-full sm:w-56">
+                      <input
+                        type="text"
+                        value={catalogSearch}
+                        onChange={(e) => setCatalogSearch(e.target.value)}
+                        placeholder="Search exercises (e.g. shoulder, elbow)..."
+                        className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-[11px] rounded-lg pl-7 pr-6 py-1.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-400 placeholder:text-slate-400"
+                      />
+                      <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      {catalogSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setCatalogSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          title="Clear search"
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Segmented Control: Dense List / Compact Grid */}
+                    <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setCatalogViewMode('list')}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                          catalogViewMode === 'list'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        <List size={12} />
+                        <span>Dense List</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCatalogViewMode('grid')}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                          catalogViewMode === 'grid'
+                            ? 'bg-white text-blue-700 shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        <LayoutGrid size={12} />
+                        <span>Compact Grid</span>
+                      </button>
+                    </div>
+
+                    {/* Live Allocation Indicator */}
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
+                      Allocated: {activeVideos.length}/{libraryVideos.length}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Filter Chips Row */}
+                <div className="flex items-center flex-wrap gap-1.5 pt-2 border-t border-slate-100">
                   {categories.map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCatalogCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all shrink-0 cursor-pointer border whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all shrink-0 cursor-pointer border whitespace-nowrap ${
                         catalogCategory === cat
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
                       }`}
                     >
@@ -1159,119 +1403,365 @@ export default function VideoAssignment({
                     </button>
                   ))}
                 </div>
-
-                <div className="relative w-full lg:w-56 shrink-0">
-                  <input
-                    type="text"
-                    value={catalogSearch}
-                    onChange={(e) => setCatalogSearch(e.target.value)}
-                    placeholder="Filter clinical queue..."
-                    className="w-full bg-slate-50/80 border border-slate-200 text-gray-900 text-xs rounded-lg pl-8 pr-3 py-1.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 placeholder:text-gray-400"
-                  />
-                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-                </div>
               </div>
 
-              {/* Grid of Clinical Queue Cards */}
-              {filteredCatalogVideos.length === 0 ? (
-                <div className="text-center py-8 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 text-slate-500 text-xs">
-                  No exercises matched your filter. Try clearing the search or switching category.
-                </div>
-              ) : (
-                <div className={`grid gap-2.5 ${isExpanded ? 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : 'grid-cols-1 xl:grid-cols-2'}`}>
-                  {filteredCatalogVideos.map((video) => {
-                    const videoKey = getExerciseDedupKey(video);
-                    const isAlreadyPrescribed = activeVideos.some(v => getExerciseDedupKey(v) === videoKey);
-                    const tierLabel = video.isCoreDefault || video.isProtectedDefault
-                      ? 'Core'
-                      : Array.isArray(video.allocatedDoctorIds) && video.allocatedDoctorIds.length > 0
-                        ? 'Allocated'
-                        : 'Approved';
-
-                    return (
-                      <div
-                        key={`cat-${video.id}`}
-                        className={`bg-white rounded-xl border border-gray-200 hover:border-blue-300 overflow-hidden shadow-2xs hover:shadow-xs transition-all min-w-0 flex ${
-                          isExpanded ? 'flex-col justify-between' : 'flex-row'
-                        }`}
-                      >
-                        {/* Compact Thumbnail */}
-                        <div
-                          onClick={() => handleOpenPreviewModal(video)}
-                          className={`relative bg-slate-900 overflow-hidden group cursor-pointer shrink-0 ${
-                            isExpanded ? 'w-full h-24' : 'w-28 sm:w-32 min-h-[88px]'
-                          }`}
+              {/* Workspace Split: Left Dense 3-Column Grid / List + Right Narrow Summary Sidebar */}
+              <div className={`flex flex-col gap-3 items-start ${isExpanded ? 'lg:flex-row' : '2xl:flex-row'}`}>
+                {/* Main Exercise Cards Area */}
+                <div className="flex-1 min-w-0 w-full">
+                  {filteredCatalogVideos.length === 0 ? (
+                    <div className="text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 bg-white text-slate-500 text-xs space-y-2">
+                      <p className="font-semibold text-slate-700">
+                        No calibrated exercises matched &ldquo;{catalogSearch || catalogCategory}&rdquo;.
+                      </p>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatalogCategory('All');
+                            setCatalogSearch('');
+                          }}
+                          className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
                         >
-                          <img
-                            src={resolveClinicalThumbnail(video, libraryVideos)}
-                            alt={video.title}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                          <div className="absolute inset-0 bg-black/20 group-hover:bg-black/35 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                            <PlayCircle size={22} className="text-white drop-shadow" />
-                          </div>
-                          <div className="absolute bottom-1 right-1 bg-black/80 text-white text-[9px] px-1 py-0.2 rounded font-mono font-bold">
-                            {video.duration || '2:00'}
-                          </div>
-                          <span className={`absolute top-1 left-1 text-white text-[8.5px] font-bold px-1.5 py-0.5 rounded shadow max-w-[calc(100%-8px)] truncate ${
-                            video.isCoreDefault || video.isProtectedDefault ? 'bg-sky-700/95' : 'bg-blue-600/90'
-                          }`}>
-                            {tierLabel}
-                          </span>
-                        </div>
+                          Reset Filters
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSubView('youtube')}
+                          className="px-3 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[11px] cursor-pointer"
+                        >
+                          Search YouTube Instead
+                        </button>
+                      </div>
+                    </div>
+                  ) : catalogViewMode === 'list' ? (
+                    /* DENSE LIST VIEW */
+                    <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
+                      {catalogDisplayItems.map(({ video, prescribedMatch, isAlreadyPrescribed, isCore, tierLabel, thumbnailUrl }) => (
+                          <div
+                            key={`list-${video.id}`}
+                            className="p-2.5 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-2.5 min-w-0"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div
+                                onClick={() => handleOpenPreviewModal(video)}
+                                className="relative w-16 h-10 rounded-lg bg-slate-900 overflow-hidden shrink-0 cursor-pointer group border border-slate-200"
+                              >
+                                <img
+                                  src={thumbnailUrl}
+                                  alt={video.title}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                />
+                                <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                  <PlayCircle size={15} className="text-white" />
+                                </div>
+                              </div>
 
-                        {/* Compact Body + Actions */}
-                        <div className="flex-1 min-w-0 p-2 flex flex-col justify-between gap-1.5">
-                          <div className="min-w-0 space-y-1">
-                            <h4 className="text-[11px] font-extrabold text-slate-900 leading-tight line-clamp-2">
-                              {video.title}
-                            </h4>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <h4
+                                    className="text-xs font-bold text-slate-900 truncate"
+                                    title={video.title}
+                                  >
+                                    {video.title}
+                                  </h4>
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono font-semibold text-slate-500 shrink-0">
+                                    <Clock size={10} />
+                                    {video.duration || '2:00'}
+                                  </span>
+                                </div>
 
-                            <div className="flex items-center gap-1 flex-wrap">
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                                <CheckCircle2 size={9} />
-                                <span>Guided</span>
-                              </span>
-                              {video.category && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[110px]">
-                                  {video.category}
-                                </span>
-                              )}
+                                <div className="flex items-center flex-wrap gap-1">
+                                  <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-bold border whitespace-nowrap ${
+                                    isCore
+                                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  }`}>
+                                    {tierLabel}
+                                  </span>
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                    <CheckCircle2 size={9} />
+                                    <span>Guided</span>
+                                  </span>
+                                  {video.category && (
+                                    <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-medium bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[160px]">
+                                      {video.category}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPreviewModal(video)}
+                                className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Eye size={11} />
+                                <span>Preview</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isAlreadyPrescribed
+                                    ? handleStartEdit(prescribedMatch)
+                                    : handleStartPrescribe(video)
+                                }
+                                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-all inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                                  isAlreadyPrescribed
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
+                                }`}
+                              >
+                                {isAlreadyPrescribed ? <Check size={11} /> : <Plus size={11} />}
+                                <span>{isAlreadyPrescribed ? 'Added' : 'Allocate'}</span>
+                              </button>
                             </div>
                           </div>
-
-                          {/* Compact Action buttons */}
-                          <div className="pt-1.5 border-t border-gray-100 flex items-center justify-between gap-1.5">
-                            <button
-                              type="button"
+                      ))}
+                    </div>
+                  ) : (
+                    /* COMPACT 3-COLUMN GRID VIEW */
+                    <div className={`grid gap-2.5 ${isExpanded ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'}`}>
+                      {catalogDisplayItems.map(({ video, prescribedMatch, isAlreadyPrescribed, isCore, tierLabel, thumbnailUrl }) => (
+                          <div
+                            key={`cat-${video.id}`}
+                            className={`bg-white rounded-xl border transition-all min-w-0 flex flex-col justify-between overflow-hidden shadow-2xs hover:shadow-sm ${
+                              isAlreadyPrescribed
+                                ? 'border-emerald-200 ring-1 ring-emerald-500/15'
+                                : 'border-slate-200 hover:border-blue-300'
+                            }`}
+                          >
+                            {/* Clean Compact Thumbnail Header */}
+                            <div
                               onClick={() => handleOpenPreviewModal(video)}
-                              className="px-2 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="relative w-full h-24 bg-slate-900 overflow-hidden group cursor-pointer shrink-0"
                             >
-                              <Eye size={11} />
-                              <span>Preview</span>
-                            </button>
+                              <img
+                                src={thumbnailUrl}
+                                alt={video.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              />
+                              <div className="absolute inset-0 bg-black/20 group-hover:bg-black/35 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
+                                <PlayCircle size={22} className="text-white drop-shadow" />
+                              </div>
+                              <span
+                                className={`absolute top-1.5 left-1.5 text-white text-[9.5px] font-bold px-1.5 py-0.5 rounded shadow-xs whitespace-nowrap ${
+                                  isCore ? 'bg-sky-700/95' : 'bg-indigo-600/95'
+                                }`}
+                              >
+                                {tierLabel}
+                              </span>
+                              <span className="absolute bottom-1.5 right-1.5 bg-slate-900/85 text-white text-[10px] px-1.5 py-0.5 rounded font-mono font-bold tabular-nums">
+                                {video.duration || '2:00'}
+                              </span>
+                            </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleStartPrescribe(video)}
-                              className={`px-2 py-1 text-[11px] font-extrabold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
-                                isAlreadyPrescribed
-                                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
-                                  : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs active:scale-95'
-                              }`}
-                            >
-                              {isAlreadyPrescribed ? <Check size={11} /> : <Plus size={11} />}
-                              <span>{isAlreadyPrescribed ? 'Added' : 'Allocate'}</span>
-                            </button>
+                            {/* Compact Body + Zero-Clipping Tags */}
+                            <div className="flex-1 min-w-0 p-2.5 flex flex-col justify-between gap-2">
+                              <div className="min-w-0 space-y-1.5">
+                                <h4
+                                  className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2 min-h-[2rem]"
+                                  title={video.title}
+                                >
+                                  {video.title}
+                                </h4>
+
+                                <div className="flex items-center flex-wrap gap-1 min-w-0">
+                                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-bold border whitespace-nowrap ${
+                                    isCore
+                                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  }`}>
+                                    {tierLabel}
+                                  </span>
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                    <CheckCircle2 size={9} />
+                                    <span>Guided</span>
+                                  </span>
+                                  {video.category && (
+                                    <span
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[140px]"
+                                      title={video.category}
+                                    >
+                                      {video.category}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Crisp Action Footer */}
+                              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPreviewModal(video)}
+                                  className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <Eye size={11} />
+                                  <span>Preview</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    isAlreadyPrescribed
+                                      ? handleStartEdit(prescribedMatch)
+                                      : handleStartPrescribe(video)
+                                  }
+                                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                                    isAlreadyPrescribed
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs active:scale-95'
+                                  }`}
+                                >
+                                  {isAlreadyPrescribed ? <Check size={11} /> : <Plus size={11} />}
+                                  <span>{isAlreadyPrescribed ? 'Added' : 'Allocate'}</span>
+                                </button>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-
-                      </div>
-                    );
-                  })}
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
 
+                {/* Right Narrow Summary Sidebar: Allocated Exercises (N) + Assign to Patient */}
+                <aside className={`w-full shrink-0 bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5 ${isExpanded ? 'lg:w-64 xl:w-72 lg:sticky lg:top-0' : '2xl:w-64'}`}>
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-extrabold text-slate-900 whitespace-nowrap">
+                        Allocated Exercises ({activeVideos.length})
+                      </h4>
+                      <p className="text-[10.5px] font-medium text-slate-500 truncate">
+                        {patient?.name || 'Patient'}
+                      </p>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold tabular-nums shrink-0 whitespace-nowrap">
+                      {activeVideos.length}/{libraryVideos.length}
+                    </span>
+                  </div>
+
+                  {activeVideos.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-3 text-center text-[11px] text-slate-500 leading-relaxed">
+                      No exercises allocated yet. Click <strong>+ Allocate</strong> on any card to build this plan.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
+                      {activeVideos.map((ex, idx) => {
+                        const uc = resolveUpperBodyExerciseConfig(ex);
+                        const minDeg = ex.targetMinDeg ?? uc?.targetMinDeg ?? 75;
+                        const maxDeg = ex.targetMaxDeg ?? uc?.targetMaxDeg ?? 135;
+                        return (
+                          <div
+                            key={`sum-${ex.id}-${idx}`}
+                            className="rounded-lg border border-slate-200/90 bg-slate-50/70 hover:bg-white hover:border-blue-200 p-2 space-y-1.5 transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-1.5 min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span className="w-4 h-4 rounded bg-blue-100 text-blue-700 text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <span
+                                  className="text-[11px] font-bold text-slate-800 truncate"
+                                  title={ex.title}
+                                >
+                                  {ex.title}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveStep(ex.id, ex.title)}
+                                className="p-0.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer shrink-0"
+                                title="Remove from allocated plan"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+
+                            {/* Quick Sets / Reps / Target Angle Controls */}
+                            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                              <label className="flex items-center justify-between gap-1 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                                <span className="text-slate-400 font-bold">Sets</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10}
+                                  value={ex.sets || 3}
+                                  onChange={(e) =>
+                                    handleQuickUpdateAllocatedStep(ex.id, {
+                                      sets: Math.max(1, Number(e.target.value) || 1),
+                                    })
+                                  }
+                                  className="w-8 text-right font-bold text-slate-800 bg-transparent outline-none tabular-nums"
+                                />
+                              </label>
+                              <label className="flex items-center justify-between gap-1 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                                <span className="text-slate-400 font-bold">Reps</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={50}
+                                  value={typeof ex.reps === 'number' ? ex.reps : 10}
+                                  onChange={(e) =>
+                                    handleQuickUpdateAllocatedStep(ex.id, {
+                                      reps: Math.max(1, Number(e.target.value) || 1),
+                                    })
+                                  }
+                                  className="w-8 text-right font-bold text-slate-800 bg-transparent outline-none tabular-nums"
+                                />
+                              </label>
+                              <label className="flex items-center justify-between gap-1 bg-white border border-slate-200 rounded px-1.5 py-0.5" title={`Target range ${minDeg}°–${maxDeg}°`}>
+                                <span className="text-slate-400 font-bold">Peak&deg;</span>
+                                <input
+                                  type="number"
+                                  min={20}
+                                  max={180}
+                                  value={maxDeg}
+                                  onChange={(e) =>
+                                    handleQuickUpdateAllocatedStep(ex.id, {
+                                      targetMinDeg: minDeg,
+                                      targetMaxDeg: Math.min(180, Math.max(25, Number(e.target.value) || maxDeg)),
+                                    })
+                                  }
+                                  className="w-9 text-right font-bold text-emerald-700 bg-transparent outline-none tabular-nums"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="pt-1 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={handleNotifyPatientPlan}
+                      disabled={notifyStatus === 'sending' || activeVideos.length === 0}
+                      className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-extrabold shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed active:scale-95"
+                    >
+                      <Bell size={13} className={notifyStatus === 'sending' ? 'animate-spin' : ''} />
+                      <span>
+                        {notifyStatus === 'sending'
+                          ? 'Assigning...'
+                          : notifyStatus === 'sent'
+                            ? 'Assigned & Notified!'
+                            : 'Assign to Patient'}
+                      </span>
+                    </button>
+                    {activeVideos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubView('routine')}
+                        className="w-full py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 hover:bg-blue-50/70 rounded-md transition-colors cursor-pointer"
+                      >
+                        Review Routine &amp; Sequence &rarr;
+                      </button>
+                    )}
+                  </div>
+                </aside>
+              </div>
             </div>
           )}
 
@@ -1525,43 +2015,136 @@ export default function VideoAssignment({
               )}
             </div>
 
-            <div className="p-4 sm:p-5 bg-slate-50/90 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 overflow-y-auto">
-              <div className="text-xs text-slate-600 space-y-1.5 min-w-0">
-                <p className="font-extrabold text-slate-900 flex items-center gap-1.5">
-                  <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
-                  <span>Camera-Framing Checklist Before Prescribing</span>
-                </p>
-                <ul className="space-y-1 text-[11px] text-slate-600">
-                  <li className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
-                    <span>Single demonstrator facing the camera</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
-                    <span>Clear upper-body joint visibility (shoulders, elbows, wrists in frame)</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
-                    <span>Slow, controlled clinical tempo</span>
-                  </li>
-                </ul>
+            <div className="p-4 sm:p-5 bg-slate-50/90 border-t border-slate-100 space-y-4 overflow-y-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="text-xs text-slate-600 space-y-1.5 min-w-0">
+                  <p className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                    <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                    <span>Camera-Framing Checklist Before Prescribing</span>
+                  </p>
+                  <ul className="space-y-1 text-[11px] text-slate-600">
+                    <li className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                      <span>Single demonstrator facing the camera</span>
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                      <span>Clear upper-body joint visibility (shoulders, elbows, wrists in frame)</span>
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                      <span>Slow, controlled clinical tempo</span>
+                    </li>
+                  </ul>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewModalVideo(null)}
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartPrescribe(previewModalVideo)}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus size={14} />
+                    <span>Allocate to Patient</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                <button
-                  type="button"
-                  onClick={() => setPreviewModalVideo(null)}
-                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStartPrescribe(previewModalVideo)}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Plus size={14} />
-                  <span>Allocate to Patient</span>
-                </button>
+
+              {/* Calibrate from Reference Video Utility */}
+              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sliders size={14} className="text-blue-600 shrink-0" />
+                    <span className="text-xs font-extrabold text-slate-900">
+                      Calibrate from Reference Video (MediaPipe PoseLandmarker)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {previewModalVideo.videoUrl && !resolveYouTubeEmbedUrl(previewModalVideo) && (
+                      <button
+                        type="button"
+                        disabled={isCalibratingVideo}
+                        onClick={() => handleRunVideoCalibration(previewModalVideo.videoUrl)}
+                        className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Sample This Video
+                      </button>
+                    )}
+                    <label className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+                      <Upload size={11} />
+                      <span>Load Reference MP4/WebM</span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleRunVideoCalibration(file);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {isCalibratingVideo && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-blue-700">
+                      <span>Sampling frames with PoseLandmarker...</span>
+                      <span className="font-mono">{calibProgress}%</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="h-full bg-blue-600 transition-all" style={{ width: `${calibProgress}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {calibError && (
+                  <p className="text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                    {calibError}
+                  </p>
+                )}
+
+                {calibResult && (
+                  <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="space-y-0.5 text-slate-700">
+                      <p className="font-extrabold text-emerald-900">
+                        Observed ROM: {calibResult.observedMinDeg}&deg; &ndash; {calibResult.observedMaxDeg}&deg; ({calibResult.framesAnalyzed} frames)
+                      </p>
+                      <p className="font-mono text-[10.5px] text-emerald-800">
+                        Recommended Target: {calibResult.targetMinDeg}&deg;&ndash;{calibResult.targetMaxDeg}&deg; &bull; Start {calibResult.repStartDeg}&deg; &bull; Peak {calibResult.repPeakDeg}&deg;
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleApplyCalibratedThresholds}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                      >
+                        Save Calibration
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const json = exportCalibrationProfileJson(calibResult.exerciseId);
+                          navigator.clipboard?.writeText(json).catch(() => {});
+                          showToast('Copied calibrated JSON benchmark config!');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        title="Copy benchmark config JSON"
+                      >
+                        <Download size={11} />
+                        <span>JSON</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

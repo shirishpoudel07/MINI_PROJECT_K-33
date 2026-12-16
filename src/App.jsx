@@ -160,6 +160,23 @@ function App() {
   const [isBackendConnected, setIsBackendConnected] = useState(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
   const [targetedNotification, setTargetedNotification] = useState(null);
+  const [unreadByPatient, setUnreadByPatient] = useState({});
+  const selectedPatientIdRef = React.useRef(selectedPatientId);
+  React.useEffect(() => {
+    selectedPatientIdRef.current = selectedPatientId;
+  }, [selectedPatientId]);
+
+  const handleSelectPatientWithRead = React.useCallback((pid) => {
+    setSelectedPatientId(pid);
+    if (pid) {
+      setUnreadByPatient((prev) => {
+        if (!prev[pid]) return prev;
+        const next = { ...prev };
+        delete next[pid];
+        return next;
+      });
+    }
+  }, []);
 
   // Authentication & Active Role State
   // authRole: 'landing' | 'patient' | 'doctor' | 'admin'
@@ -303,12 +320,6 @@ function App() {
       sessionStorage.removeItem('virtuheal_selected_patient_id');
       sessionStorage.removeItem('virtuheal_doctor_id');
       sessionStorage.removeItem('virtuheal_current_view');
-      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
-        const key = sessionStorage.key(i);
-        if (key && key.startsWith('virtuheal_presession_done_')) {
-          sessionStorage.removeItem(key);
-        }
-      }
     } catch { }
     navigateRoute('landing', '/');
   }, [navigateRoute]);
@@ -453,6 +464,13 @@ function App() {
           });
           if (isDuplicate) return p;
 
+          if (incomingSender === 'patient' && patientId !== selectedPatientIdRef.current) {
+            setUnreadByPatient((prevUnread) => ({
+              ...prevUnread,
+              [patientId]: (prevUnread[patientId] || 0) + 1,
+            }));
+          }
+
           return {
             ...p,
             messages: [...existing, message]
@@ -500,7 +518,12 @@ function App() {
           return {
             ...p,
             activeVideos: nextVideos,
-            messages: nextMessages
+            messages: nextMessages,
+            notifications: (p.notifications || []).map((n) =>
+              n && (n.type === 'pain' || n.type === 'alert')
+                ? { ...n, isUnread: false, isRead: true }
+                : n
+            ),
           };
         }
         return p;
@@ -890,6 +913,7 @@ function App() {
       return { duplicatePrevented: true };
     }
 
+    const nowIso = new Date().toISOString();
     const optimisticActiveVideo = {
       ...videoObj,
       id: `assign-${Date.now()}`,
@@ -903,7 +927,9 @@ function App() {
       sets,
       reps,
       notes,
-      dateAssigned: todayDate
+      dateAssigned: todayDate,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     // Optimistic update & strict per-patient persistence (`exercises_<patientId>`) with strict dedup
@@ -921,6 +947,11 @@ function App() {
           return {
             ...patient,
             activeVideos: nextVideos,
+            notifications: (patient.notifications || []).map((n) =>
+              n && (n.type === 'pain' || n.type === 'alert')
+                ? { ...n, isUnread: false, isRead: true }
+                : n
+            ),
           };
         }
         return patient;
@@ -1146,19 +1177,11 @@ function App() {
               });
             }
             const targetPid = patientId || authenticatedPatient?.id || 'p1';
-            try {
-              sessionStorage.removeItem(`virtuheal_presession_done_${targetPid}`);
-            } catch { }
             setSelectedPatientId(targetPid);
             navigateRoute('patient', '/');
             setCurrentView('portal');
           }}
           onPatientRegister={(newPatient) => {
-            if (newPatient?.id) {
-              try {
-                sessionStorage.removeItem(`virtuheal_presession_done_${newPatient.id}`);
-              } catch { }
-            }
             handleAddPatient(newPatient);
             navigateRoute('patient', '/');
             setCurrentView('portal');
@@ -1246,7 +1269,7 @@ function App() {
             <Dashboard
               patients={patients}
               onNavigate={(view, patientId) => {
-                if (patientId) setSelectedPatientId(patientId);
+                if (patientId) handleSelectPatientWithRead(patientId);
                 setCurrentView(view);
               }}
               doctor={activeDoctor}
@@ -1259,8 +1282,9 @@ function App() {
               <Sidebar
                 patients={patients}
                 selectedPatientId={selectedPatientId}
-                onSelectPatient={setSelectedPatientId}
+                onSelectPatient={handleSelectPatientWithRead}
                 currentDoctor={activeDoctor}
+                unreadCounts={unreadByPatient}
               />
               <PatientWorkspace
                 patient={selectedPatient}

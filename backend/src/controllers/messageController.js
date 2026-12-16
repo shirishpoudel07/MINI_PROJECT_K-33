@@ -221,45 +221,29 @@ export const sendMessage = async (req, res) => {
       }
     });
 
-    let notification = null;
+    const notification = null;
     let patientObj = null;
     let instantReply = null;
     if (sender === 'patient') {
       patientObj = await prisma.patient.findUnique({ where: { id: patientId } });
-      if (patientObj) {
-        notification = await prisma.notification.create({
+      if (patientObj && existingDoctorCount === 0) {
+        // First interaction: instantly send playful welcome message from the doctor before real rehab work begins
+        const playfulText = buildPlayfulFirstInteractionReply(
+          patientObj.name,
+          patientObj.assignedDoctor || 'Dr. Alex Vance'
+        );
+        instantReply = await prisma.message.create({
           data: {
-            id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: `msg-welcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             patientId,
-            patientName: patientObj.name,
-            patientCondition: patientObj.condition,
-            title: 'New Patient Question',
-            message: `"${trimmedText ? trimmedText.slice(0, 90) : 'Sent an attachment'}"`,
-            type: 'message',
-            time: 'Just now',
-            isUnread: true
+            sender: 'doctor',
+            sender_id: 'doctor',
+            receiver_id: patientId,
+            text: playfulText,
+            message_text: playfulText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           }
         });
-
-        // First interaction: instantly send playful welcome message from the doctor before real rehab work begins
-        if (existingDoctorCount === 0) {
-          const playfulText = buildPlayfulFirstInteractionReply(
-            patientObj.name,
-            patientObj.assignedDoctor || 'Dr. Alex Vance'
-          );
-          instantReply = await prisma.message.create({
-            data: {
-              id: `msg-welcome-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              patientId,
-              sender: 'doctor',
-              sender_id: 'doctor',
-              receiver_id: patientId,
-              text: playfulText,
-              message_text: playfulText,
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            }
-          });
-        }
       }
     }
 

@@ -919,17 +919,6 @@ export const createPatient = async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.emit('patient_created', formattedPatient);
-      io.emit('new_notification', {
-        id: `notif_${Date.now()}`,
-        patientId: formattedPatient.id,
-        patientName: formattedPatient.name,
-        patientCondition: formattedPatient.condition,
-        title: 'New Patient Registration',
-        message: `${formattedPatient.name} registered for ${formattedPatient.condition}${assignedDoctor ? ` (Assigned: ${assignedDoctor})` : ' (Unassigned)'}.`,
-        time: 'Just now',
-        type: 'alert',
-        isUnread: true,
-      });
     }
 
     res.status(201).json(formattedPatient);
@@ -1236,25 +1225,28 @@ export const completeExercise = async (req, res) => {
     const isHighPain = Number(painLevel) >= 7;
     const readableTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-    const notification = await prisma.notification.create({
-      data: {
-        id: notifId,
-        patientId,
-        patientName: patient.name,
-        patientCondition: patient.condition,
-        title: isHighPain ? 'High Pain Flare-up Alert' : 'Exercise Routine Completed',
-        message: isHighPain
-          ? `Reported high pain (${painLevel}/10) during "${assignment.title}". Notes: ${notes || 'None'}`
-          : `Completed ${actualRepsCompleted} reps across ${sets} sets for "${assignment.title}". Pain score: ${painLevel}/10.`,
-        type: isHighPain ? 'alert' : 'exercise',
-        time: `Today ${readableTime}`,
-        isUnread: true,
-      },
-    });
+    let notification = null;
+    if (isHighPain) {
+      notification = await prisma.notification.create({
+        data: {
+          id: notifId,
+          patientId,
+          patientName: patient.name,
+          patientCondition: patient.condition,
+          title: 'High Pain Flare-up Alert',
+          message: `Reported high pain (${painLevel}/10) during "${assignment.title}". Notes: ${notes || 'None'}`,
+          type: 'alert',
+          time: `Today ${readableTime}`,
+          isUnread: true,
+        },
+      });
+    }
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('new_notification', notification);
+      if (notification) {
+        io.emit('new_notification', notification);
+      }
       io.emit('patient_updated', cleanUpdatedPatient);
       io.to(`patient-${patientId}`).emit('exercise_logged', {
         log: formatLogRecord(createdLog),
@@ -1314,17 +1306,19 @@ export const completeExercise = async (req, res) => {
         patient.exerciseLogs = [log, ...(patient.exerciseLogs || [])];
         const cleanUpdatedPatient = formatPatientRecord(patient);
         const isHighPain = Number(painLevel) >= 7;
-        const notification = {
-          id: `n-${Date.now()}`,
-          patientId,
-          patientName: patient.name,
-          patientCondition: patient.condition,
-          title: isHighPain ? 'High Pain Flare-up Alert' : 'Exercise Routine Completed',
-          message: `Completed ${actualRepsCompleted} reps across ${sets} sets for "${assignment.title}". Pain score: ${painLevel}/10.`,
-          type: isHighPain ? 'alert' : 'exercise',
-          time: `Today ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-          isUnread: true,
-        };
+        const notification = isHighPain
+          ? {
+              id: `n-${Date.now()}`,
+              patientId,
+              patientName: patient.name,
+              patientCondition: patient.condition,
+              title: 'High Pain Flare-up Alert',
+              message: `Reported high pain (${painLevel}/10) during "${assignment.title}". Notes: ${notes || 'None'}`,
+              type: 'alert',
+              time: `Today ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+              isUnread: true,
+            }
+          : null;
         return { log, cleanUpdatedPatient, notification };
       });
       if (!result) return res.status(404).json({ error: 'Patient not found' });
