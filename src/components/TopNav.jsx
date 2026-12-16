@@ -23,6 +23,7 @@ import {
   Menu,
   GraduationCap,
   HeartPulse,
+  Lock,
 } from 'lucide-react';
 import DoctorProfileModal from './DoctorProfileModal';
 import DoctorPainInspectionModal from './DoctorPainInspectionModal';
@@ -1184,26 +1185,42 @@ export default function TopNav({
                   <p>No cohort records match "{searchQuery}"</p>
                 </div>
               ) : (
-                filteredPatients.map(patient => (
+                filteredPatients.map(patient => {
+                  const canAccessPatient = authRole !== 'doctor' || isPatientAssignedToDoctor(patient, currentDoctor);
+                  const assignedDocLabel = patient.assignedDoctor
+                    ? String(patient.assignedDoctor).split(',')[0].trim()
+                    : 'Unassigned';
+                  return (
                   <div
                     key={patient.id}
                     onClick={() => {
+                      if (!canAccessPatient) return;
                       if (onSelectPatient) onSelectPatient(patient.id);
                       if (onViewChange) onViewChange('patients');
                       setIsSearchOpen(false);
                       setSearchQuery('');
                     }}
-                    className={`p-3 rounded-xl hover:bg-sky-50/80 cursor-pointer transition-all flex items-center justify-between gap-3 group ${
-                      patient.id === selectedPatientId ? 'bg-sky-50/60 border border-sky-200/60' : ''
+                    className={`p-3 rounded-xl transition-all flex items-center justify-between gap-3 group ${
+                      !canAccessPatient
+                        ? 'bg-slate-50/70 opacity-70 cursor-not-allowed'
+                        : patient.id === selectedPatientId
+                          ? 'bg-sky-50/60 border border-sky-200/60 cursor-pointer hover:bg-sky-50/80'
+                          : 'hover:bg-sky-50/80 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0 shadow-xs">
+                      <div className={`w-9 h-9 rounded-xl font-bold text-xs flex items-center justify-center shrink-0 shadow-xs ${
+                        canAccessPatient
+                          ? 'bg-gradient-to-br from-sky-500 to-blue-600 text-white'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}>
                         {patient.name?.split(' ').map(n => n[0]).join('') || 'PT'}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-slate-900 truncate group-hover:text-sky-700 transition-colors">
+                          <span className={`text-xs font-bold truncate transition-colors ${
+                            canAccessPatient ? 'text-slate-900 group-hover:text-sky-700' : 'text-slate-600'
+                          }`}>
                             {patient.name}
                           </span>
                           <span className="text-[10px] font-mono text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded">
@@ -1212,30 +1229,41 @@ export default function TopNav({
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           {patient.condition || 'General Rehabilitation'}
+                          {!canAccessPatient ? ` • Assigned to ${assignedDocLabel}` : ''}
                         </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {typeof patient.adherenceScore === 'number' && (
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          patient.adherenceScore >= 80 
-                            ? 'bg-emerald-100 text-emerald-800' 
-                            : patient.adherenceScore >= 60 
-                              ? 'bg-amber-100 text-amber-800' 
-                              : 'bg-rose-100 text-rose-800'
-                        }`}>
-                          {patient.adherenceScore}% Adherence
+                      {!canAccessPatient ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-600 inline-flex items-center gap-1">
+                          <Lock size={10} />
+                          <span>Restricted</span>
                         </span>
+                      ) : (
+                        <>
+                          {typeof patient.adherenceScore === 'number' && (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              patient.adherenceScore >= 80
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : patient.adherenceScore >= 60
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-rose-100 text-rose-800'
+                            }`}>
+                              {patient.adherenceScore}% Adherence
+                            </span>
+                          )}
+                          {patient.id === selectedPatientId && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">
+                              Active Chart
+                            </span>
+                          )}
+                          <ChevronRight size={15} className="text-slate-400 group-hover:text-sky-600 group-hover:translate-x-0.5 transition-all" />
+                        </>
                       )}
-                      {patient.id === selectedPatientId && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">
-                          Active Chart
-                        </span>
-                      )}
-                      <ChevronRight size={15} className="text-slate-400 group-hover:text-sky-600 group-hover:translate-x-0.5 transition-all" />
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 

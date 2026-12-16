@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Search, ChevronRight, ChevronLeft, Users, X, AlertTriangle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Search, ChevronRight, ChevronLeft, Users, X, AlertTriangle, Lock } from 'lucide-react';
 import { isPatientAssignedToDoctor } from '../utils/doctorHelpers';
 import { evaluateHighPainSafetyLock } from '../utils/painAnalytics';
 
@@ -36,20 +36,43 @@ export default function Sidebar({
 }) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [restrictedNotice, setRestrictedNotice] = useState('');
+
+  useEffect(() => {
+    if (!restrictedNotice) return undefined;
+    const t = setTimeout(() => setRestrictedNotice(''), 3500);
+    return () => clearTimeout(t);
+  }, [restrictedNotice]);
 
   const safePatients = Array.isArray(patients) ? patients.filter(Boolean) : [];
   const assignedPatients = currentDoctor
     ? safePatients.filter((patient) => isPatientAssignedToDoctor(patient, currentDoctor))
     : safePatients;
+  const otherPatients = currentDoctor
+    ? safePatients.filter((patient) => !isPatientAssignedToDoctor(patient, currentDoctor))
+    : [];
 
-  const filteredPatients = assignedPatients.filter((patient) => {
+  const matchesQuery = (patient) => {
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
     return (
       (patient.name || '').toLowerCase().includes(q) ||
-      (patient.condition || patient.problem || '').toLowerCase().includes(q)
+      (patient.condition || patient.problem || '').toLowerCase().includes(q) ||
+      (patient.assignedDoctor || '').toLowerCase().includes(q)
     );
-  });
+  };
+
+  const filteredPatients = assignedPatients.filter(matchesQuery);
+  const filteredOtherPatients = otherPatients.filter(matchesQuery);
+
+  const handleRestrictedClick = (patient) => {
+    const owner = patient?.assignedDoctor
+      ? String(patient.assignedDoctor).split(',')[0].trim()
+      : 'another clinician';
+    setRestrictedNotice(
+      `Access restricted: ${patient?.name || 'This patient'} is assigned to ${owner}.`
+    );
+  };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Escape') {
@@ -142,7 +165,7 @@ export default function Sidebar({
 
         <div className="relative group">
           <Search
-            className={`absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 transition-colors ${
+            className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 transition-colors ${
               searchQuery ? 'text-sky-600' : 'text-slate-400 group-focus-within:text-sky-600'
             }`}
           />
@@ -151,14 +174,15 @@ export default function Sidebar({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Search assigned patients..."
-            className="w-full pl-8.5 pr-7 py-2 bg-white/85 border border-slate-200/90 rounded-xl text-xs text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all placeholder:text-slate-400"
+            placeholder="Search patients..."
+            aria-label="Search patients"
+            className="w-full pl-9 pr-8 py-2 bg-white/90 border border-slate-200/90 rounded-xl text-xs text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition-all placeholder:text-slate-400"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
               title="Clear search"
             >
               <X size={10} />
@@ -167,20 +191,30 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* Assigned Patients List */}
-      <div className="flex-1 overflow-y-auto scrollbar-thin p-3 space-y-2">
-        {filteredPatients.length === 0 ? (
+      {/* Assigned & Hospital Directory Patients List */}
+      <div className="flex-1 overflow-y-auto scrollbar-thin p-3 space-y-3">
+        {restrictedNotice && (
+          <div
+            role="status"
+            className="px-2.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold flex items-start gap-2 shadow-2xs"
+          >
+            <Lock size={12} className="shrink-0 mt-0.5 text-amber-600" />
+            <span className="leading-snug">{restrictedNotice}</span>
+          </div>
+        )}
+
+        {filteredPatients.length === 0 && filteredOtherPatients.length === 0 ? (
           <div className="py-10 px-4 text-center">
             <div className="w-11 h-11 rounded-2xl bg-sky-50 text-sky-500 border border-sky-100 flex items-center justify-center mx-auto mb-3">
               <Users size={20} />
             </div>
             <p className="text-xs font-bold text-slate-800">
-              {assignedPatients.length === 0 ? 'No patients assigned yet' : 'No matching patients'}
+              {safePatients.length === 0 ? 'No patients registered yet' : 'No matching patients'}
             </p>
             <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-              {assignedPatients.length === 0
-                ? 'Newly registered patients matching your specialty will appear here automatically.'
-                : `No assigned patient matched "${searchQuery}".`}
+              {safePatients.length === 0
+                ? 'Registered hospital patients will appear here once added.'
+                : `No patient matched "${searchQuery}".`}
             </p>
             {searchQuery && (
               <button
@@ -193,7 +227,18 @@ export default function Sidebar({
             )}
           </div>
         ) : (
-          <ul className="space-y-2">
+          <>
+            {filteredPatients.length === 0 && !searchQuery && (
+              <div className="px-3 py-3 rounded-xl bg-sky-50/70 border border-sky-100 text-center">
+                <p className="text-[11px] font-bold text-slate-700">0 patients assigned to you</p>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Patients assigned by Hospital Admin appear below when active.
+                </p>
+              </div>
+            )}
+
+            {filteredPatients.length > 0 && (
+              <ul className="space-y-2">
             {filteredPatients.map((patient) => {
               const isSelected = selectedPatientId === patient.id;
               const painLock = evaluateHighPainSafetyLock({
@@ -293,6 +338,69 @@ export default function Sidebar({
               );
             })}
           </ul>
+            )}
+
+            {filteredOtherPatients.length > 0 && (
+              <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    All Hospital Patients ({filteredOtherPatients.length})
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-slate-400">
+                    <Lock size={9} />
+                    <span>Restricted</span>
+                  </span>
+                </div>
+                <ul className="space-y-1.5">
+                  {filteredOtherPatients.map((patient) => {
+                    const initials =
+                      patient.name?.split(' ').map((n) => n[0]).join('').slice(0, 2) || 'PT';
+                    const assignedDocLabel = patient.assignedDoctor
+                      ? String(patient.assignedDoctor).split(',')[0].trim()
+                      : 'Unassigned';
+
+                    return (
+                      <li key={patient.id}>
+                        <button
+                          type="button"
+                          onClick={() => handleRestrictedClick(patient)}
+                          aria-disabled="true"
+                          title={`Access restricted — assigned to ${assignedDocLabel}`}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50/85 hover:bg-slate-100/80 border border-slate-200/75 opacity-75 hover:opacity-90 transition-all flex items-center justify-between gap-2 cursor-not-allowed"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-8 h-8 rounded-lg bg-slate-200/80 text-slate-600 flex items-center justify-center font-bold text-[11px] shrink-0">
+                              {initials}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-700 truncate">
+                                <HighlightText text={patient.name} query={searchQuery} />
+                              </p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                <HighlightText
+                                  text={patient.problem || patient.condition || 'Upper-Body Rehab'}
+                                  query={searchQuery}
+                                />
+                              </p>
+                              <p className="text-[9.5px] font-semibold text-slate-400 truncate mt-0.5">
+                                {assignedDocLabel}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className="w-6 h-6 rounded-lg bg-slate-200/70 text-slate-500 flex items-center justify-center shrink-0"
+                            aria-label="Locked patient"
+                          >
+                            <Lock size={11} />
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </>
         )}
       </div>
     </aside>

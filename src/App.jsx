@@ -692,11 +692,13 @@ function App() {
 
   const activeVerifiedDoctors = verifiedDoctors.filter(d => d.status !== 'suspended');
   const activeDoctor = currentDoctor || activeVerifiedDoctors[0] || verifiedDoctors[0] || initialVerifiedDoctors[0];
-  const selectedPatient = selectedPatientId
-    ? (patients.find(p => p.id === selectedPatientId) || null)
-    : (authRole === 'doctor'
-      ? (patients.find(p => isPatientAssignedToDoctor(p, activeDoctor)) || null)
-      : (patients[0] || initialPatients[0]));
+  const selectedPatient = authRole === 'doctor'
+    ? (selectedPatientId
+        ? (patients.find(p => p.id === selectedPatientId && isPatientAssignedToDoctor(p, activeDoctor)) || null)
+        : (patients.find(p => isPatientAssignedToDoctor(p, activeDoctor)) || null))
+    : (selectedPatientId
+        ? (patients.find(p => p.id === selectedPatientId) || null)
+        : (patients[0] || initialPatients[0]));
 
   // Derive safe access role cleanly without calling setState in useEffect
   const effectiveAuthRole =
